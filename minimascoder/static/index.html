@@ -1,0 +1,1052 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MiniMAS Coder</title>
+  <style>
+    :root {
+      --bg: #eef2f1;
+      --panel: #ffffff;
+      --panel-soft: #f8faf9;
+      --line: #d8e0dd;
+      --text: #18211f;
+      --muted: #66736f;
+      --teal: #047c73;
+      --teal-dark: #035f58;
+      --indigo: #3656a6;
+      --coral: #c9503c;
+      --amber: #a66f00;
+      --green: #187447;
+      --code-bg: #101418;
+      --code-text: #e8eeec;
+      --shadow: 0 14px 40px rgba(29, 42, 39, 0.12);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Microsoft YaHei", "Segoe UI", Arial, sans-serif;
+      line-height: 1.5;
+    }
+
+    button,
+    input,
+    textarea,
+    select {
+      font: inherit;
+    }
+
+    button {
+      border: 0;
+      cursor: pointer;
+    }
+
+    .app {
+      min-height: 100vh;
+      display: grid;
+      grid-template-columns: 360px minmax(0, 1fr);
+    }
+
+    .sidebar {
+      background: #fbfcfb;
+      border-right: 1px solid var(--line);
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .brand-title {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      font-size: 20px;
+    }
+
+    .logo {
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      display: grid;
+      place-items: center;
+      color: #fff;
+      background: var(--teal);
+      box-shadow: 0 8px 18px rgba(4, 124, 115, 0.26);
+    }
+
+    .health {
+      font-size: 12px;
+      color: var(--muted);
+      display: grid;
+      gap: 5px;
+    }
+
+    .field {
+      display: grid;
+      gap: 7px;
+    }
+
+    .field label {
+      color: #34403d;
+      font-weight: 700;
+      font-size: 13px;
+    }
+
+    .input,
+    .textarea {
+      width: 100%;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--panel);
+      color: var(--text);
+      padding: 11px 12px;
+      outline: none;
+      transition: border 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .textarea {
+      min-height: 158px;
+      resize: vertical;
+    }
+
+    .input:focus,
+    .textarea:focus {
+      border-color: var(--teal);
+      box-shadow: 0 0 0 3px rgba(4, 124, 115, 0.12);
+    }
+
+    .row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .primary,
+    .secondary,
+    .ghost,
+    .danger {
+      min-height: 40px;
+      border-radius: 8px;
+      padding: 0 13px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      white-space: nowrap;
+    }
+
+    .primary {
+      width: 100%;
+      background: var(--teal);
+      color: white;
+      font-weight: 800;
+    }
+
+    .primary:hover {
+      background: var(--teal-dark);
+    }
+
+    .primary:disabled,
+    .secondary:disabled,
+    .danger:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .secondary {
+      background: #e7eeec;
+      color: #21302d;
+      font-weight: 700;
+    }
+
+    .ghost {
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid var(--line);
+    }
+
+    .danger {
+      background: #f5ded9;
+      color: #8d2b1d;
+      font-weight: 800;
+    }
+
+    .icon {
+      width: 17px;
+      height: 17px;
+      flex: none;
+    }
+
+    .run-list {
+      display: grid;
+      gap: 8px;
+      overflow: auto;
+      padding-right: 2px;
+    }
+
+    .run-item {
+      text-align: left;
+      border: 1px solid var(--line);
+      background: var(--panel);
+      border-radius: 8px;
+      padding: 10px;
+      display: grid;
+      gap: 5px;
+    }
+
+    .run-item:hover,
+    .run-item.active {
+      border-color: rgba(4, 124, 115, 0.55);
+      box-shadow: 0 0 0 3px rgba(4, 124, 115, 0.08);
+    }
+
+    .run-name {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      font-weight: 800;
+      font-size: 13px;
+    }
+
+    .run-task {
+      color: var(--muted);
+      font-size: 12px;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .main {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .topbar {
+      min-height: 74px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 18px 24px;
+      border-bottom: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.72);
+      backdrop-filter: blur(10px);
+    }
+
+    .title-block {
+      min-width: 0;
+    }
+
+    .title {
+      font-size: 22px;
+      font-weight: 850;
+      margin: 0;
+    }
+
+    .subtitle {
+      color: var(--muted);
+      font-size: 13px;
+      margin-top: 2px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .content {
+      padding: 22px 24px 26px;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 320px;
+      gap: 18px;
+      min-height: 0;
+    }
+
+    .workspace {
+      min-width: 0;
+      display: grid;
+      gap: 16px;
+      align-content: start;
+    }
+
+    .status-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .metric {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 13px;
+      box-shadow: var(--shadow);
+    }
+
+    .metric-label {
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .metric-value {
+      margin-top: 4px;
+      font-weight: 850;
+      font-size: 18px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      box-shadow: var(--shadow);
+      min-width: 0;
+    }
+
+    .panel-head {
+      min-height: 48px;
+      padding: 0 14px;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .panel-title {
+      font-weight: 850;
+    }
+
+    .timeline {
+      padding: 12px 14px;
+      display: grid;
+      gap: 10px;
+      max-height: 300px;
+      overflow: auto;
+    }
+
+    .event {
+      display: grid;
+      grid-template-columns: 86px minmax(0, 1fr);
+      gap: 10px;
+      align-items: start;
+      font-size: 13px;
+    }
+
+    .event-type {
+      color: var(--indigo);
+      font-weight: 800;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .event-text {
+      min-width: 0;
+      color: #2c3633;
+      overflow-wrap: anywhere;
+    }
+
+    .tabs {
+      display: flex;
+      gap: 6px;
+      padding: 8px;
+      border-bottom: 1px solid var(--line);
+      background: var(--panel-soft);
+      border-radius: 8px 8px 0 0;
+      overflow-x: auto;
+    }
+
+    .tab {
+      background: transparent;
+      color: var(--muted);
+      border-radius: 7px;
+      padding: 8px 11px;
+      font-weight: 800;
+    }
+
+    .tab.active {
+      background: var(--panel);
+      color: var(--text);
+      box-shadow: 0 2px 8px rgba(22, 31, 29, 0.08);
+    }
+
+    .tab-body {
+      min-height: 420px;
+      max-height: calc(100vh - 335px);
+      overflow: auto;
+    }
+
+    pre {
+      margin: 0;
+      padding: 16px;
+      color: var(--code-text);
+      background: var(--code-bg);
+      min-height: 420px;
+      overflow: auto;
+      font-family: Consolas, "Cascadia Mono", "Courier New", monospace;
+      font-size: 13px;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    .diff-line {
+      display: block;
+      min-height: 20px;
+    }
+
+    .diff-add {
+      color: #9df0bc;
+    }
+
+    .diff-del {
+      color: #ffb0a3;
+    }
+
+    .diff-meta {
+      color: #9db7ff;
+    }
+
+    .side-panel {
+      min-width: 0;
+      display: grid;
+      gap: 16px;
+      align-content: start;
+    }
+
+    .file-list {
+      max-height: 310px;
+      overflow: auto;
+      padding: 10px;
+      display: grid;
+      gap: 6px;
+    }
+
+    .file-btn {
+      width: 100%;
+      text-align: left;
+      padding: 8px 9px;
+      border-radius: 7px;
+      background: var(--panel-soft);
+      color: #293633;
+      border: 1px solid transparent;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .file-btn:hover,
+    .file-btn.active {
+      border-color: rgba(54, 86, 166, 0.35);
+      background: #eef2fb;
+    }
+
+    .command-list {
+      padding: 12px;
+      display: grid;
+      gap: 10px;
+      max-height: 310px;
+      overflow: auto;
+    }
+
+    .command {
+      border-left: 3px solid var(--line);
+      padding-left: 10px;
+      font-size: 13px;
+    }
+
+    .command.ok {
+      border-left-color: var(--green);
+    }
+
+    .command.fail {
+      border-left-color: var(--coral);
+    }
+
+    .mono {
+      font-family: Consolas, "Cascadia Mono", "Courier New", monospace;
+      overflow-wrap: anywhere;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      min-height: 24px;
+      border-radius: 999px;
+      padding: 2px 9px;
+      font-size: 12px;
+      font-weight: 850;
+      background: #edf1f0;
+      color: #53605d;
+      white-space: nowrap;
+    }
+
+    .pill.ok {
+      background: #dff3e9;
+      color: var(--green);
+    }
+
+    .pill.fail {
+      background: #f8dfdb;
+      color: var(--coral);
+    }
+
+    .pill.run {
+      background: #e8edf8;
+      color: var(--indigo);
+    }
+
+    .pill.warn {
+      background: #f5ead1;
+      color: var(--amber);
+    }
+
+    .empty {
+      padding: 28px;
+      color: var(--muted);
+      text-align: center;
+    }
+
+    .toast {
+      position: fixed;
+      right: 18px;
+      bottom: 18px;
+      max-width: 420px;
+      background: #18211f;
+      color: white;
+      padding: 12px 14px;
+      border-radius: 8px;
+      box-shadow: var(--shadow);
+      opacity: 0;
+      transform: translateY(10px);
+      transition: opacity 0.18s ease, transform 0.18s ease;
+      pointer-events: none;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    @media (max-width: 1050px) {
+      .app {
+        grid-template-columns: 1fr;
+      }
+
+      .sidebar {
+        border-right: 0;
+        border-bottom: 1px solid var(--line);
+      }
+
+      .content {
+        grid-template-columns: 1fr;
+      }
+
+      .status-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 620px) {
+      .sidebar,
+      .content,
+      .topbar {
+        padding-left: 14px;
+        padding-right: 14px;
+      }
+
+      .topbar {
+        align-items: flex-start;
+        flex-direction: column;
+      }
+
+      .actions {
+        width: 100%;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+      }
+
+      .status-grid,
+      .row {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          <div class="logo" aria-hidden="true">
+            <svg class="icon" viewBox="0 0 24 24" fill="none">
+              <path d="M7 8h10M7 12h7M7 16h10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+            </svg>
+          </div>
+          <span>MiniMAS Coder</span>
+        </div>
+        <button class="ghost" id="refreshBtn" title="刷新运行记录">
+          <svg class="icon" viewBox="0 0 24 24" fill="none">
+            <path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v6h-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="health" id="healthBox">正在检查环境...</div>
+
+      <div class="field">
+        <label for="repoInput">项目目录</label>
+        <input class="input" id="repoInput" value="examples/todo_app">
+      </div>
+
+      <div class="field">
+        <label for="taskInput">任务</label>
+        <textarea class="textarea" id="taskInput">请为 examples/todo_app 添加 search_tasks(keyword) 功能，要求支持大小写不敏感搜索；补充 pytest 测试，并运行测试直到全部通过。</textarea>
+      </div>
+
+      <div class="row">
+        <div class="field">
+          <label for="stepInput">最大步数</label>
+          <input class="input" id="stepInput" type="number" min="1" max="80" value="20">
+        </div>
+        <div class="field">
+          <label for="retryInput">重试次数</label>
+          <input class="input" id="retryInput" type="number" min="1" max="20" value="3">
+        </div>
+      </div>
+
+      <button class="primary" id="runBtn" title="启动一次新的 agent 运行">
+        <svg class="icon" viewBox="0 0 24 24" fill="none">
+          <path d="M8 5v14l11-7-11-7Z" fill="currentColor"/>
+        </svg>
+        运行 Agent
+      </button>
+
+      <section>
+        <div class="panel-head" style="padding-left:0;padding-right:0;border-bottom:0;">
+          <div class="panel-title">运行记录</div>
+          <span class="pill" id="runCount">0</span>
+        </div>
+        <div class="run-list" id="runList"></div>
+      </section>
+    </aside>
+
+    <main class="main">
+      <div class="topbar">
+        <div class="title-block">
+          <h1 class="title">Agent 控制台</h1>
+          <div class="subtitle" id="currentRunText">选择一次运行，或从左侧启动新任务</div>
+        </div>
+        <div class="actions">
+          <button class="secondary" id="reloadRunBtn" title="重新读取当前运行">
+            <svg class="icon" viewBox="0 0 24 24" fill="none">
+              <path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            刷新
+          </button>
+          <button class="danger" id="applyBtn" disabled title="把 workdir 写回原项目">
+            <svg class="icon" viewBox="0 0 24 24" fill="none">
+              <path d="M20 6 9 17l-5-5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            应用修改
+          </button>
+        </div>
+      </div>
+
+      <div class="content">
+        <section class="workspace">
+          <div class="status-grid">
+            <div class="metric">
+              <div class="metric-label">结果</div>
+              <div class="metric-value" id="metricSuccess">等待运行</div>
+            </div>
+            <div class="metric">
+              <div class="metric-label">验证</div>
+              <div class="metric-value" id="metricVerify">-</div>
+            </div>
+            <div class="metric">
+              <div class="metric-label">修改文件</div>
+              <div class="metric-value" id="metricFiles">0</div>
+            </div>
+            <div class="metric">
+              <div class="metric-label">命令次数</div>
+              <div class="metric-value" id="metricCommands">0</div>
+            </div>
+          </div>
+
+          <section class="panel">
+            <div class="panel-head">
+              <div class="panel-title">执行时间线</div>
+              <span class="pill run" id="jobStatus">idle</span>
+            </div>
+            <div class="timeline" id="timeline">
+              <div class="empty">暂无事件</div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="tabs" id="tabs">
+              <button class="tab active" data-tab="report">报告</button>
+              <button class="tab" data-tab="diff">Diff</button>
+              <button class="tab" data-tab="events">日志</button>
+              <button class="tab" data-tab="file">文件</button>
+            </div>
+            <div class="tab-body">
+              <pre id="mainViewer"></pre>
+            </div>
+          </section>
+        </section>
+
+        <aside class="side-panel">
+          <section class="panel">
+            <div class="panel-head">
+              <div class="panel-title">Workdir 文件</div>
+              <span class="pill" id="fileCount">0</span>
+            </div>
+            <div class="file-list" id="fileList">
+              <div class="empty">暂无文件</div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <div class="panel-title">命令结果</div>
+              <span class="pill" id="commandCount">0</span>
+            </div>
+            <div class="command-list" id="commandList">
+              <div class="empty">暂无命令</div>
+            </div>
+          </section>
+        </aside>
+      </div>
+    </main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const state = {
+      currentRun: "",
+      currentTab: "report",
+      detail: null,
+      jobId: "",
+      pollTimer: null,
+      selectedFile: ""
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    function iconlessStatus(value) {
+      if (value === true) return "成功";
+      if (value === false) return "失败";
+      return "未知";
+    }
+
+    async function api(url, options = {}) {
+      const response = await fetch(url, {
+        headers: {"Content-Type": "application/json"},
+        ...options
+      });
+      const data = await response.json();
+      if (!data.ok) throw new Error(data.error || "请求失败");
+      return data;
+    }
+
+    function showToast(message) {
+      const toast = $("toast");
+      toast.textContent = message;
+      toast.classList.add("show");
+      setTimeout(() => toast.classList.remove("show"), 2600);
+    }
+
+    async function loadHealth() {
+      try {
+        const data = await api("/api/health");
+        $("healthBox").innerHTML = "";
+        $("healthBox").append(
+          line("模型", data.model || "未配置"),
+          line("接口", data.chat_url || "-"),
+          line("Key", data.has_api_key ? "已设置" : "未设置"),
+          line("C++", data.cxx ? "可用" : "未找到")
+        );
+      } catch (error) {
+        $("healthBox").textContent = error.message;
+      }
+    }
+
+    function line(name, value) {
+      const div = document.createElement("div");
+      div.textContent = `${name}: ${value}`;
+      return div;
+    }
+
+    async function loadRuns(selectLatest = false) {
+      const data = await api("/api/runs");
+      const box = $("runList");
+      box.innerHTML = "";
+      $("runCount").textContent = String(data.runs.length);
+      if (!data.runs.length) {
+        box.innerHTML = '<div class="empty">暂无运行记录</div>';
+        return;
+      }
+      data.runs.forEach((run, index) => {
+        const item = document.createElement("button");
+        item.className = "run-item" + (run.run_dir === state.currentRun ? " active" : "");
+        item.onclick = () => loadRun(run.run_dir);
+
+        const top = document.createElement("div");
+        top.className = "run-name";
+        const name = document.createElement("span");
+        name.textContent = run.name;
+        const pill = document.createElement("span");
+        pill.className = "pill " + (run.success === true ? "ok" : run.success === false ? "fail" : "warn");
+        pill.textContent = iconlessStatus(run.success);
+        top.append(name, pill);
+
+        const task = document.createElement("div");
+        task.className = "run-task";
+        task.textContent = run.task || "未记录任务";
+
+        item.append(top, task);
+        box.appendChild(item);
+        if (selectLatest && index === 0) loadRun(run.run_dir);
+      });
+    }
+
+    async function loadRun(runDir) {
+      state.currentRun = runDir;
+      const data = await api("/api/run?run_dir=" + encodeURIComponent(runDir));
+      state.detail = data;
+      state.selectedFile = "";
+      $("currentRunText").textContent = runDir;
+      $("applyBtn").disabled = false;
+      renderDetail();
+      await loadRuns(false);
+    }
+
+    function renderDetail() {
+      const detail = state.detail;
+      if (!detail) return;
+      const summary = detail.summary || {};
+      $("metricSuccess").textContent = iconlessStatus(summary.success);
+      $("metricVerify").textContent = summary.verification_status || "-";
+      $("metricFiles").textContent = String((summary.changed_files || []).length);
+      $("metricCommands").textContent = String(summary.command_count || 0);
+      $("jobStatus").textContent = summary.success === true ? "passed" : summary.success === false ? "failed" : "ready";
+      $("jobStatus").className = "pill " + (summary.success === true ? "ok" : summary.success === false ? "fail" : "run");
+      renderTimeline(detail.events || []);
+      renderFiles(detail.files || []);
+      renderCommands(detail.commands || []);
+      renderViewer();
+    }
+
+    function renderTimeline(events) {
+      const box = $("timeline");
+      box.innerHTML = "";
+      if (!events.length) {
+        box.innerHTML = '<div class="empty">暂无事件</div>';
+        return;
+      }
+      events.slice(-40).forEach((event) => {
+        const row = document.createElement("div");
+        row.className = "event";
+        const type = document.createElement("div");
+        type.className = "event-type";
+        type.textContent = event.type || "-";
+        const text = document.createElement("div");
+        text.className = "event-text";
+        text.textContent = event.message || "";
+        row.append(type, text);
+        box.appendChild(row);
+      });
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function renderFiles(files) {
+      const box = $("fileList");
+      box.innerHTML = "";
+      $("fileCount").textContent = String(files.length);
+      if (!files.length) {
+        box.innerHTML = '<div class="empty">暂无文件</div>';
+        return;
+      }
+      files.forEach((file) => {
+        const btn = document.createElement("button");
+        btn.className = "file-btn" + (file === state.selectedFile ? " active" : "");
+        btn.textContent = file;
+        btn.title = file;
+        btn.onclick = () => openFile(file);
+        box.appendChild(btn);
+      });
+    }
+
+    function renderCommands(commands) {
+      const box = $("commandList");
+      box.innerHTML = "";
+      $("commandCount").textContent = String(commands.length);
+      if (!commands.length) {
+        box.innerHTML = '<div class="empty">暂无命令</div>';
+        return;
+      }
+      commands.forEach((cmd) => {
+        const div = document.createElement("div");
+        div.className = "command " + (cmd.returncode === 0 && !cmd.error ? "ok" : "fail");
+        const title = document.createElement("div");
+        title.className = "mono";
+        title.textContent = cmd.command || "";
+        const meta = document.createElement("div");
+        meta.textContent = `returncode=${cmd.returncode} ${cmd.error ? cmd.error : ""}`;
+        div.append(title, meta);
+        box.appendChild(div);
+      });
+    }
+
+    async function openFile(file) {
+      if (!state.currentRun) return;
+      state.selectedFile = file;
+      const data = await api(`/api/file?run_dir=${encodeURIComponent(state.currentRun)}&path=${encodeURIComponent(file)}`);
+      state.currentTab = "file";
+      setActiveTab();
+      renderFiles(state.detail.files || []);
+      $("mainViewer").textContent = data.content || "";
+    }
+
+    function renderViewer() {
+      if (!state.detail) {
+        $("mainViewer").textContent = "";
+        return;
+      }
+      if (state.currentTab === "report") {
+        $("mainViewer").textContent = state.detail.report || "";
+      } else if (state.currentTab === "diff") {
+        renderDiff(state.detail.diff || "");
+      } else if (state.currentTab === "events") {
+        $("mainViewer").textContent = JSON.stringify(state.detail.events || [], null, 2);
+      } else if (state.currentTab === "file" && !state.selectedFile) {
+        $("mainViewer").textContent = "请从右侧选择文件";
+      }
+    }
+
+    function renderDiff(text) {
+      const viewer = $("mainViewer");
+      viewer.innerHTML = "";
+      text.split("\n").forEach((line) => {
+        const span = document.createElement("span");
+        span.className = "diff-line";
+        if (line.startsWith("+") && !line.startsWith("+++")) span.classList.add("diff-add");
+        if (line.startsWith("-") && !line.startsWith("---")) span.classList.add("diff-del");
+        if (line.startsWith("@@") || line.startsWith("+++") || line.startsWith("---")) span.classList.add("diff-meta");
+        span.textContent = line || " ";
+        viewer.appendChild(span);
+      });
+    }
+
+    function setActiveTab() {
+      document.querySelectorAll(".tab").forEach((tab) => {
+        tab.classList.toggle("active", tab.dataset.tab === state.currentTab);
+      });
+    }
+
+    async function startRun() {
+      const button = $("runBtn");
+      button.disabled = true;
+      $("jobStatus").textContent = "running";
+      $("jobStatus").className = "pill run";
+      try {
+        const data = await api("/api/run", {
+          method: "POST",
+          body: JSON.stringify({
+            task: $("taskInput").value,
+            repo: $("repoInput").value,
+            max_steps: $("stepInput").value,
+            max_retries: $("retryInput").value
+          })
+        });
+        state.jobId = data.job.id;
+        showToast("Agent 已启动");
+        pollJob();
+      } catch (error) {
+        showToast(error.message);
+        button.disabled = false;
+      }
+    }
+
+    async function pollJob() {
+      clearTimeout(state.pollTimer);
+      if (!state.jobId) return;
+      try {
+        const data = await api("/api/job?id=" + encodeURIComponent(state.jobId));
+        const job = data.job;
+        $("jobStatus").textContent = job.status;
+        if (job.run_dir) {
+          await loadRun(job.run_dir);
+        }
+        if (job.status === "running") {
+          state.pollTimer = setTimeout(pollJob, 1800);
+        } else {
+          $("runBtn").disabled = false;
+          await loadRuns(false);
+          if (job.run_dir) await loadRun(job.run_dir);
+          showToast(job.success ? "运行成功" : "运行结束，未通过验证");
+        }
+      } catch (error) {
+        $("runBtn").disabled = false;
+        showToast(error.message);
+      }
+    }
+
+    async function applyRun() {
+      if (!state.currentRun) return;
+      const ok = confirm("确认把这次 workdir 的文件写回原项目吗？");
+      if (!ok) return;
+      try {
+        const data = await api("/api/apply", {
+          method: "POST",
+          body: JSON.stringify({run_dir: state.currentRun})
+        });
+        showToast(data.message || "已应用修改");
+      } catch (error) {
+        showToast(error.message);
+      }
+    }
+
+    $("runBtn").onclick = startRun;
+    $("refreshBtn").onclick = () => loadRuns(true);
+    $("reloadRunBtn").onclick = () => state.currentRun ? loadRun(state.currentRun) : loadRuns(true);
+    $("applyBtn").onclick = applyRun;
+
+    $("tabs").onclick = (event) => {
+      const target = event.target.closest(".tab");
+      if (!target) return;
+      state.currentTab = target.dataset.tab;
+      setActiveTab();
+      renderViewer();
+    };
+
+    loadHealth();
+    loadRuns(true);
+  </script>
+</body>
+</html>

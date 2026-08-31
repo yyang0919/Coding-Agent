@@ -54,6 +54,10 @@ class Verifier:
             else:
                 reasons.append("最近验证命令 returncode=0")
 
+            if self._task_requires_sample_run(state) and not self._has_successful_sample_run(state):
+                passed = False
+                reasons.append("任务包含输入输出样例，但没有成功运行带 stdin 的样例命令")
+
             if self._task_requires_pytest(state) and "pytest" not in last.command.lower():
                 passed = False
                 reasons.append("任务要求测试，但最近命令不是 pytest")
@@ -77,7 +81,22 @@ class Verifier:
 
     def _task_requires_pytest(self, state: AgentState) -> bool:
         text = (state.task + " " + state.plan.verification_command).lower()
-        return "pytest" in text or "测试" in text or "test" in text
+        if "pytest" in text:
+            return True
+        return any(is_test_file(path) for path in state.changed_files)
+
+    def _task_requires_sample_run(self, state: AgentState) -> bool:
+        if self._task_requires_pytest(state):
+            return False
+        text = self._combined_task_text(state)
+        indicators = ["stdin", "input", "output", "输入", "输出", "样例", "示例", "算法题"]
+        return any(word in text for word in indicators)
+
+    def _has_successful_sample_run(self, state: AgentState) -> bool:
+        for result in state.command_results:
+            if result.ok and result.stdin.strip() and result.stdout.strip():
+                return True
+        return False
 
     def _looks_like_full_pytest(self, command: str) -> bool:
         normalized = " ".join(command.lower().split())

@@ -4,17 +4,27 @@ import subprocess
 import sys
 from pathlib import Path
 
-from minimascoder.safety.command_guard import split_command
+from minimascoder.safety.command_guard import check_command
 from minimascoder.state import CommandResult
 
 
 OUTPUT_LIMIT = 8000
 
 
-def run_command(workdir: str, command: str, stdin: str = "", timeout: int = 30) -> CommandResult:
+def run_command(
+    workdir: str,
+    command: str,
+    stdin: str = "",
+    timeout: int = 30,
+    allow_medium: bool = False,
+    allow_high: bool = False,
+) -> CommandResult:
     """在 workdir 中执行命令。命令已被安全检查，并且 shell=False。"""
     try:
-        args = split_command(command)
+        check = check_command(command, allow_medium=allow_medium, allow_high=allow_high)
+        args = check.args
+        if not args:
+            raise ValueError("命令无法在 shell=False 模式下执行，请拆成多条简单命令")
         args = _normalize_python(args)
         args = _normalize_local_executable(workdir, args)
     except Exception as exc:
@@ -34,6 +44,9 @@ def run_command(workdir: str, command: str, stdin: str = "", timeout: int = 30) 
             command=command,
             args=args,
             stdin=stdin,
+            risk_level=check.risk_level,
+            safety_reason=check.reason,
+            approval_required=check.approval_required,
             returncode=result.returncode,
             stdout=_limit(result.stdout),
             stderr=_limit(result.stderr),
@@ -45,13 +58,24 @@ def run_command(workdir: str, command: str, stdin: str = "", timeout: int = 30) 
             command=command,
             args=args,
             stdin=stdin,
+            risk_level=check.risk_level,
+            safety_reason=check.reason,
+            approval_required=check.approval_required,
             stdout=_limit(stdout),
             stderr=_limit(stderr),
             timed_out=True,
             error="命令执行超时",
         )
     except Exception as exc:
-        return CommandResult(command=command, args=args, stdin=stdin, error=f"{type(exc).__name__}: {exc}")
+        return CommandResult(
+            command=command,
+            args=args,
+            stdin=stdin,
+            risk_level=check.risk_level,
+            safety_reason=check.reason,
+            approval_required=check.approval_required,
+            error=f"{type(exc).__name__}: {exc}",
+        )
 
 
 def _normalize_python(args: list[str]) -> list[str]:

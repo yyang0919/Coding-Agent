@@ -1,6 +1,6 @@
 import pytest
 
-from minimascoder.safety.command_guard import CommandSafetyError, split_command
+from minimascoder.safety.command_guard import CommandSafetyError, check_command, split_command
 from minimascoder.safety.path_guard import PathSafetyError, safe_path
 from minimascoder.tools.shell_tools import run_command
 
@@ -23,6 +23,24 @@ def test_command_guard_blocks_shell_pipe():
 def test_command_guard_allows_cpp_compile():
     args = split_command("g++ -std=c++17 -O2 -pipe -o main main.cpp")
     assert args[0] == "g++"
+
+
+def test_medium_command_requires_confirmation():
+    with pytest.raises(CommandSafetyError):
+        check_command("python -m pip install pytest")
+
+    check = check_command("python -m pip install pytest", allow_medium=True)
+    assert check.risk_level == "medium"
+    assert check.approval_required
+
+
+def test_high_risk_command_requires_dangerous_mode():
+    with pytest.raises(CommandSafetyError):
+        check_command("rm temp.txt")
+
+    check = check_command("rm temp.txt", allow_high=True)
+    assert check.risk_level == "high"
+    assert check.approval_required
 
 
 def test_run_command_supports_stdin(tmp_path):

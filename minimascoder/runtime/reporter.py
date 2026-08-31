@@ -28,9 +28,13 @@ class Reporter:
             self._save_lesson(state)
 
     def _report_text(self, state: AgentState, diff_text: str) -> str:
-        commands = "\n".join(f"- `{item.command}` -> ok={item.ok}, returncode={item.returncode}" for item in state.command_results)
+        commands = "\n".join(
+            f"- `{item.command}` -> ok={item.ok}, returncode={item.returncode}, risk={item.risk_level}"
+            for item in state.command_results
+        )
         changed = "\n".join(f"- `{path}`" for path in state.changed_files) or "- 无"
         reasons = "\n".join(f"- {item}" for item in state.verification.reasons) or "- 无"
+        judge = _judge_text(state)
 
         return f"""# MiniMAS Coder 运行报告
 
@@ -62,6 +66,10 @@ class Reporter:
 ## Verifier 证据
 
 {reasons}
+
+## Judge 判断
+
+{judge}
 
 ## Diff 摘要
 
@@ -97,3 +105,15 @@ def _limit(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
     return text[:limit] + "\n... diff 较长，已截断"
+
+
+def _judge_text(state: AgentState) -> str:
+    if not state.verification.judge_status:
+        return "- 未调用 JudgeAgent"
+    lines = [
+        f"- status: `{state.verification.judge_status}`",
+        f"- reason: {state.verification.judge_reason or '无'}",
+    ]
+    if state.verification.suggested_next_action:
+        lines.append(f"- suggested_next_action: {state.verification.suggested_next_action}")
+    return "\n".join(lines)

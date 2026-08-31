@@ -8,7 +8,10 @@
 - `EngineerAgent` 像程序员，决定读哪些文件、改哪些代码、跑什么命令。
 - `Runner` 像本地执行环境，真正运行测试、编译程序。
 - `Verifier` 像质检员，不听模型自己说完成了，只看真实证据。
+- `JudgeAgent` 像经验丰富的评审员，在 Verifier 失败后判断失败更像代码 bug、测试 bug、环境缺失还是证据不足。
 - `Reporter` 像记录员，把每一步过程、修改内容和最终结果整理成报告。
+- `IntentAgent` 像前台接待员，在多轮会话中先判断用户这句话是要改代码、问问题、跑测试，还是应用修改。
+- `SessionManager` 像工作间管理员，为每个历史会话维护独立 sandbox，并保存对话、turn、累计 diff。
 - `Orchestrator` 像总调度，负责让这些角色按顺序工作，并控制什么时候继续、什么时候返工、什么时候结束。
 
 这个项目的重点不是“调用一次大模型生成代码”，而是让大模型在一个受控环境中多轮工作：它可以观察项目、提出动作、使用本地工具、根据失败信息修正代码，最后由系统根据真实运行结果判断是否完成。
@@ -67,6 +70,14 @@ MiniMAS Coder 是一个从零实现的轻量级编程智能体。用户输入一
   v
 CLI / Web 页面
   |
+  +-- 单次任务：直接进入 Orchestrator
+  |
+  +-- 多轮会话：进入 SessionManager
+        |
+        +-- IntentAgent 判断本轮意图
+        +-- 问答类请求交给 AnswerAgent
+        +-- 编程类请求交给 Orchestrator
+  |
   v
 Orchestrator 主控循环
   |
@@ -76,6 +87,7 @@ Orchestrator 主控循环
   +-- 调用 EngineerAgent
   +-- 执行工具或命令
   +-- 调用 Verifier 判断
+  +-- Verifier 失败时调用 JudgeAgent 分析失败原因
   +-- 调用 Reporter 输出结果
 ```
 
@@ -104,12 +116,16 @@ minimascoder/
   state.py               保存 agent 运行状态的数据结构
   context.py             构造给模型看的上下文
   memory.py              保存成功经验
+  session.py             管理多轮历史会话和独立 workdir
   orchestrator.py        主控循环
   verifier.py            判断任务是否真正完成
 
 minimascoder/agents/
   planner.py             规划角色
   engineer.py            工程师角色
+  intent.py              多轮会话意图判断角色
+  answerer.py            解释和问答角色
+  judge.py               失败验证原因判断角色
 
 minimascoder/tools/
   registry.py            工具注册表
@@ -811,20 +827,51 @@ C:/Users/xxx/Desktop/secret.txt
 
 文件：`minimascoder/safety/command_guard.py`
 
-它禁止 shell 控制符：
+命令安全层现在不是简单地“允许或禁止”，而是先对命令做风险分级，再根据用户是否授权决定是否执行。
+
+分级策略如下：
 
 ```text
-&&
-||
-;
-|
->
-<
-`
-$(
+低风险命令：自动执行
+中风险命令：需要用户显式确认
+高风险命令：默认拒绝，只有开启危险模式才允许
 ```
 
-它也禁止危险命令：
+低风险命令主要是编程任务中常见、可控、必要的命令，例如：
+
+```text
+python -m pytest -q
+python script.py
+pytest -q
+git status / git diff / git log / git show
+g++ main.cpp -o main
+clang++ main.cpp -o main
+./main
+```
+
+这些命令通常只是在 sandbox 中运行测试、编译代码、查看仓库状态，风险较低，所以可以自动执行。
+
+中风险命令主要是可能安装依赖、访问网络、改变项目结构或执行不常见工具的命令，例如：
+
+```text
+python -m pip install pytest
+npm install
+cargo build
+go test
+make
+cmake
+未知命令
+```
+
+这些命令不一定危险，但会产生更大影响。例如 `pip install` 可能访问网络并改变本地 Python 环境，`npm install` 可能下载大量依赖。因此默认不自动执行，用户需要在命令行中添加：
+
+```powershell
+--allow-medium-commands
+```
+
+或者在网页端勾选“允许中风险命令”。
+
+高风险命令主要是删除、格式化、关机、强制操作、路径逃逸或复杂 shell 控制，例如：
 
 ```text
 rm
@@ -833,26 +880,55 @@ format
 shutdown
 reboot
 diskpart
+../secret.txt
+C:/Users/xxx/file.txt
 ```
 
-允许的命令是白名单式的，比如：
+这些命令默认拒绝。只有用户明确添加：
+
+```powershell
+--dangerously-allow-high-risk-commands
+```
+
+或在网页端开启“危险模式”时，才会通过安全检查。这个参数名字故意写得很长，就是为了提醒用户它不应该被随便开启。
+
+另外，`&&`、`|`、`>`、`<` 这类 shell 控制符仍然不建议使用。更好的方式是让模型把复杂命令拆成多条简单 `run_command`。例如不要写：
 
 ```text
-python
-pytest
-git status/diff/log/show
-g++
-clang++
+g++ main.cpp -o main && ./main
+```
+
+而应该拆成：
+
+```text
+g++ main.cpp -o main
 ./main
+```
+
+如果程序需要标准输入，就使用 `stdin` 字段，而不是使用管道：
+
+```json
+{"type":"run_command","command":"./main","stdin":"4 2\n1231\n"}
 ```
 
 ### 设计合理性
 
-这个安全策略比较保守，但很适合学生项目和答辩：
+这种分级设计比单纯白名单更合理。
 
-- 它能证明你考虑了本地执行风险。
-- 它允许必要的编程验证命令。
-- 它不会把系统命令权限完全交给模型。
+第一，它保留了 agent 自动完成任务的能力。低风险的测试、编译、运行命令不需要每次打断用户。
+
+第二，它给了用户选择权。像安装依赖、运行构建工具这类中风险命令，用户确认后可以执行，不会被系统一刀切拒绝。
+
+第三，它仍然保护系统安全。删除文件、格式化磁盘、访问 sandbox 外路径等高风险行为默认不会执行，除非用户非常明确地开启危险模式。
+
+所以当前策略不是“死板禁止”，而是：
+
+```text
+默认安全
+必要命令自动执行
+有影响的命令让用户确认
+危险命令强提醒后才可能放行
+```
 
 ## 21. sandbox：副本工作区
 
@@ -1273,4 +1349,3 @@ MiniMAS Coder 是我从零实现的轻量级 coding agent。它没有使用现�
 如果评委问为什么要 Verifier，可以回答：
 
 因为模型的自然语言承诺不可靠。一个 coding agent 必须有真实证据，比如测试 returncode、编译结果、样例运行结果和非空 diff。Verifier 的作用就是把“模型说完成”变成“系统有证据证明完成”。
-

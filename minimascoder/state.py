@@ -58,6 +58,9 @@ class CommandResult:
     command: str
     args: list[str] = field(default_factory=list)
     stdin: str = ""
+    risk_level: str = "unknown"
+    safety_reason: str = ""
+    approval_required: bool = False
     returncode: int | None = None
     stdout: str = ""
     stderr: str = ""
@@ -77,6 +80,9 @@ class Verification:
     status: str = "not_verified"
     should_retry: bool = True
     reasons: list[str] = field(default_factory=list)
+    judge_status: str = ""
+    judge_reason: str = ""
+    suggested_next_action: str = ""
 
 
 @dataclass

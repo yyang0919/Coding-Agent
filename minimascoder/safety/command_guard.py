@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import shlex
+from dataclasses import dataclass
 from pathlib import Path
 
 
@@ -9,108 +10,183 @@ class CommandSafetyError(ValueError):
     pass
 
 
+@dataclass
+class CommandCheck:
+    """命令安全检查结果。"""
+
+    args: list[str]
+    risk_level: str
+    reason: str
+    approval_required: bool = False
+
+
 SHELL_TOKENS = ["&&", "||", ";", "|", ">", "<", "`", "$(", "\n", "\r"]
-DANGEROUS_WORDS = ["rm", "del", "format", "shutdown", "reboot", "mkfs", "diskpart"]
-ALLOWED_PROGRAMS = {
-    "python",
-    "python3",
-    "py",
-    "pytest",
-    "git",
-    "g++",
-    "gcc",
-    "clang++",
-    "clang",
-    "main",
-    "main.exe",
-    "a.exe",
-    "a.out",
-}
-READ_ONLY_GIT = {"status", "diff", "log", "show"}
+DANGEROUS_PROGRAMS = {"rm", "del", "erase", "format", "shutdown", "reboot", "mkfs", "diskpart"}
+DANGEROUS_WORDS = {"--force", "-rf", "/s", "/q"}
+
+PYTHON_NAMES = {"python", "python3", "py"}
+TEST_PROGRAMS = {"pytest"}
 COMPILERS = {"g++", "gcc", "clang++", "clang"}
 LOCAL_EXECUTABLES = {"main", "main.exe", "a.exe", "a.out"}
+MEDIUM_PROGRAMS = {"pip", "npm", "pnpm", "yarn", "cargo", "go", "make", "cmake"}
+
+READ_ONLY_GIT = {"status", "diff", "log", "show"}
 
 
 def split_command(command: str) -> list[str]:
-    """把命令拆成参数列表，后续用 shell=False 执行。"""
+    """兼容旧测试和旧调用：只返回参数列表，默认不允许中高风险命令。"""
+    return check_command(command).args
+
+
+def check_command(command: str, allow_medium: bool = False, allow_high: bool = False) -> CommandCheck:
+    """把命令分成低/中/高风险，再根据用户授权决定是否放行。"""
     if not command.strip():
         raise CommandSafetyError("命令为空")
 
-    lower = command.lower()
-    for token in SHELL_TOKENS:
-        if token in command:
-            raise CommandSafetyError(f"命令包含不允许的 shell 控制符：{token}")
+    shell_token = _find_shell_token(command)
+    if shell_token:
+        return _decide(
+            args=[],
+            risk_level="high",
+            reason=f"命令包含 shell 控制符：{shell_token}。请优先拆成多条 run_command",
+            allow_medium=allow_medium,
+            allow_high=allow_high,
+        )
 
     args = shlex.split(command, posix=(os.name != "nt"))
     if not args:
         raise CommandSafetyError("命令解析后为空")
 
-    program = Path(args[0]).name.lower()
-    if program.endswith(".exe"):
-        program = program[:-4]
+    program = _program_name(args[0])
+    if _has_unsafe_path_args(args):
+        return _decide(
+            args=args,
+            risk_level="high",
+            reason="命令包含绝对路径或 .. 路径，可能逃逸 sandbox",
+            allow_medium=allow_medium,
+            allow_high=allow_high,
+        )
 
-    if program not in ALLOWED_PROGRAMS:
-        raise CommandSafetyError(f"不允许执行命令：{args[0]}")
+    if program in DANGEROUS_PROGRAMS or _has_dangerous_word(args):
+        return _decide(
+            args=args,
+            risk_level="high",
+            reason="命令包含删除、格式化、关机或强制操作等高风险行为",
+            allow_medium=allow_medium,
+            allow_high=allow_high,
+        )
 
-    for word in DANGEROUS_WORDS:
-        if program == word or f" {word} " in f" {lower} ":
-            raise CommandSafetyError(f"命令包含危险关键字：{word}")
-
-    if program in {"python", "python3", "py"}:
-        return _check_python_command(args)
-    if program == "pytest":
-        return args
+    if program in PYTHON_NAMES:
+        return _check_python_command(args, allow_medium, allow_high)
+    if program in TEST_PROGRAMS:
+        return CommandCheck(args=args, risk_level="low", reason="运行测试命令")
     if program == "git":
-        return _check_git_command(args)
+        return _check_git_command(args, allow_medium, allow_high)
     if program in COMPILERS:
-        return _check_compiler_command(args)
+        return CommandCheck(args=args, risk_level="low", reason="编译当前 sandbox 中的代码")
     if program in LOCAL_EXECUTABLES:
-        return _check_local_executable(args)
-    return args
+        return CommandCheck(args=args, risk_level="low", reason="运行当前 sandbox 中的本地程序")
+    if program in MEDIUM_PROGRAMS:
+        return _decide(
+            args=args,
+            risk_level="medium",
+            reason="可能安装依赖、联网、构建项目或改动工作区，需要用户确认",
+            allow_medium=allow_medium,
+            allow_high=allow_high,
+        )
+
+    return _decide(
+        args=args,
+        risk_level="medium",
+        reason=f"未知命令：{args[0]}，需要用户确认后执行",
+        allow_medium=allow_medium,
+        allow_high=allow_high,
+    )
 
 
-def _check_python_command(args: list[str]) -> list[str]:
+def _check_python_command(args: list[str], allow_medium: bool, allow_high: bool) -> CommandCheck:
     if len(args) == 1:
-        raise CommandSafetyError("禁止启动交互式 Python")
+        return _decide(args, "medium", "交互式 Python 可能阻塞运行，需要用户确认", allow_medium, allow_high)
 
     if args[1] == "-c":
-        raise CommandSafetyError("禁止 python -c 动态执行代码")
+        return _decide(args, "medium", "python -c 会动态执行代码，需要用户确认", allow_medium, allow_high)
 
     if args[1] == "-m":
         if len(args) < 3:
             raise CommandSafetyError("python -m 缺少模块名")
         module = args[2].lower()
-        if module not in {"pytest", "unittest", "compileall"}:
-            raise CommandSafetyError(f"不允许执行 Python 模块：{module}")
-        return args
+        if module in {"pytest", "unittest", "compileall"}:
+            return CommandCheck(args=args, risk_level="low", reason=f"运行安全的 Python 模块：{module}")
+        if module == "pip":
+            return _decide(args, "medium", "pip 可能安装依赖或访问网络，需要用户确认", allow_medium, allow_high)
+        return _decide(args, "medium", f"Python 模块 {module} 不在低风险列表，需要用户确认", allow_medium, allow_high)
 
     script = Path(args[1])
-    if script.suffix.lower() != ".py":
-        raise CommandSafetyError("只允许执行 .py 脚本")
-    return args
+    if script.suffix.lower() == ".py":
+        return CommandCheck(args=args, risk_level="low", reason="运行当前项目中的 Python 脚本")
+
+    return _decide(args, "medium", "Python 命令形式不常见，需要用户确认", allow_medium, allow_high)
 
 
-def _check_git_command(args: list[str]) -> list[str]:
+def _check_git_command(args: list[str], allow_medium: bool, allow_high: bool) -> CommandCheck:
     sub = args[1].lower() if len(args) > 1 else "status"
-    if sub not in READ_ONLY_GIT:
-        raise CommandSafetyError(f"只允许只读 git 命令，不允许 git {sub}")
-    return args
+    if sub in READ_ONLY_GIT:
+        return CommandCheck(args=args, risk_level="low", reason=f"只读 git 命令：git {sub}")
+    if sub in {"add", "commit", "branch", "checkout", "switch", "merge", "pull", "push", "restore"}:
+        return _decide(args, "medium", f"git {sub} 会改变仓库或访问远程，需要用户确认", allow_medium, allow_high)
+    return _decide(args, "high", f"git {sub} 风险较高或不常见", allow_medium, allow_high)
 
 
-def _check_compiler_command(args: list[str]) -> list[str]:
-    """允许 C/C++ 编译，但禁止路径逃逸到 sandbox 外面。"""
-    for item in args[1:]:
-        if _has_unsafe_path(item):
-            raise CommandSafetyError(f"编译命令包含不安全路径：{item}")
-    return args
+def _decide(
+    args: list[str],
+    risk_level: str,
+    reason: str,
+    allow_medium: bool,
+    allow_high: bool,
+) -> CommandCheck:
+    if risk_level == "low":
+        return CommandCheck(args=args, risk_level=risk_level, reason=reason)
+
+    if risk_level == "medium":
+        if allow_medium or allow_high:
+            return CommandCheck(args=args, risk_level=risk_level, reason=reason, approval_required=True)
+        raise CommandSafetyError("中风险命令需要用户确认：" + reason)
+
+    if allow_high:
+        return CommandCheck(args=args, risk_level=risk_level, reason=reason, approval_required=True)
+    raise CommandSafetyError("高风险命令已拒绝：" + reason)
 
 
-def _check_local_executable(args: list[str]) -> list[str]:
-    """只允许运行当前目录下常见的竞赛题可执行文件。"""
+def _find_shell_token(command: str) -> str:
+    for token in SHELL_TOKENS:
+        if token in command:
+            return token
+    return ""
+
+
+def _program_name(value: str) -> str:
+    program = Path(value).name.lower()
+    if program.endswith(".exe"):
+        program = program[:-4]
+    return program
+
+
+def _has_dangerous_word(args: list[str]) -> bool:
+    lower_args = {item.lower() for item in args}
+    return bool(lower_args & DANGEROUS_WORDS)
+
+
+def _has_unsafe_path_args(args: list[str]) -> bool:
     for item in args:
+        if _looks_like_option(item):
+            continue
         if _has_unsafe_path(item):
-            raise CommandSafetyError(f"运行命令包含不安全路径：{item}")
-    return args
+            return True
+    return False
+
+
+def _looks_like_option(value: str) -> bool:
+    return value.startswith("-") and not value.startswith("./")
 
 
 def _has_unsafe_path(value: str) -> bool:

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import sys
 import threading
 import traceback
 import uuid
@@ -14,10 +16,12 @@ from urllib.parse import parse_qs, urlparse
 
 from minimascoder.llm import LLMClient
 from minimascoder.orchestrator import Orchestrator
+from minimascoder.session import SessionManager
 
 
 ROOT = Path.cwd().resolve()
 RUNS_ROOT = (ROOT / "runs").resolve()
+SESSIONS_ROOT = (ROOT / "sessions").resolve()
 STATIC_ROOT = (Path(__file__).resolve().parent / "static").resolve()
 
 MAX_TEXT_SIZE = 300_000
@@ -32,9 +36,12 @@ class WebJob:
     id: str
     task: str
     repo: str
+    kind: str = "run"
     status: str = "running"
     success: bool | None = None
     run_dir: str = ""
+    session_dir: str = ""
+    turn_dir: str = ""
     error: str = ""
     logs: list[str] = field(default_factory=list)
 
@@ -46,10 +53,13 @@ JOBS_LOCK = threading.Lock()
 def serve(host: str = "127.0.0.1", port: int = 8765, open_browser: bool = False) -> None:
     """启动本地网页端。"""
     RUNS_ROOT.mkdir(parents=True, exist_ok=True)
+    SESSIONS_ROOT.mkdir(parents=True, exist_ok=True)
     server = ThreadingHTTPServer((host, port), WebHandler)
     url = f"http://{host}:{port}"
     print("MiniMAS Coder Web 控制台已启动：")
     print(url)
+    print("PID:", os.getpid())
+    print("Python:", sys.executable)
     print("按 Ctrl+C 停止服务。")
     if open_browser:
         webbrowser.open(url)
@@ -86,6 +96,15 @@ class WebHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/job":
             self._api_job(parse_qs(parsed.query))
             return
+        if parsed.path == "/api/sessions":
+            self._api_sessions()
+            return
+        if parsed.path == "/api/session":
+            self._api_session(parse_qs(parsed.query))
+            return
+        if parsed.path == "/api/session/file":
+            self._api_session_file(parse_qs(parsed.query))
+            return
         if parsed.path == "/api/file":
             self._api_file(parse_qs(parsed.query))
             return
@@ -99,6 +118,15 @@ class WebHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/apply":
             self._api_apply(body)
+            return
+        if parsed.path == "/api/session":
+            self._api_create_session(body)
+            return
+        if parsed.path == "/api/session/message":
+            self._api_session_message(body)
+            return
+        if parsed.path == "/api/session/apply":
+            self._api_session_apply(body)
             return
         self._send_json({"ok": False, "error": "未知路径"}, status=404)
 
@@ -148,6 +176,7 @@ class WebHandler(BaseHTTPRequestHandler):
     def _api_health(self) -> None:
         client = LLMClient()
         cxx = shutil.which("g++") or shutil.which("clang++")
+        code_file = Path(__file__).resolve()
         self._send_json(
             {
                 "ok": True,
@@ -156,6 +185,10 @@ class WebHandler(BaseHTTPRequestHandler):
                 "chat_url": client.chat_url,
                 "has_api_key": bool(client.api_key),
                 "cxx": cxx or "",
+                "pid": os.getpid(),
+                "python": sys.executable,
+                "server_file": str(code_file),
+                "server_mtime": code_file.stat().st_mtime,
             }
         )
 
@@ -206,11 +239,47 @@ class WebHandler(BaseHTTPRequestHandler):
             text = "文件无法作为文本预览：" + str(exc)
         self._send_json({"ok": True, "path": rel, "content": text})
 
+    def _api_sessions(self) -> None:
+        manager = SessionManager()
+        self._send_json({"ok": True, "sessions": manager.list_sessions()[:100]})
+
+    def _api_session(self, query: dict[str, list[str]]) -> None:
+        session_dir = _first(query, "session_dir")
+        try:
+            detail = SessionManager().get_detail(session_dir)
+        except Exception as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=400)
+            return
+        self._send_json({"ok": True, **detail})
+
+    def _api_session_file(self, query: dict[str, list[str]]) -> None:
+        session_dir = _first(query, "session_dir")
+        rel = _first(query, "path")
+        try:
+            detail = SessionManager().get_detail(session_dir)
+            workdir = Path(str(detail["meta"].get("workdir", ""))).resolve()
+        except Exception as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=400)
+            return
+
+        file_path = (workdir / rel).resolve()
+        if not _is_inside(file_path, workdir) or not file_path.exists() or not file_path.is_file():
+            self._send_json({"ok": False, "error": "文件不存在"}, status=404)
+            return
+
+        try:
+            text = _read_text(file_path)
+        except Exception as exc:
+            text = "文件无法作为文本预览：" + str(exc)
+        self._send_json({"ok": True, "path": rel, "content": text})
+
     def _api_start_run(self, body: dict[str, Any]) -> None:
         task = str(body.get("task", "")).strip()
         repo = str(body.get("repo", "")).strip()
         max_steps = _to_int(body.get("max_steps"), 20)
         max_retries = _to_int(body.get("max_retries"), 3)
+        allow_medium = bool(body.get("allow_medium_commands", False))
+        allow_high = bool(body.get("allow_high_risk_commands", False))
 
         if not task:
             self._send_json({"ok": False, "error": "请先输入任务"}, status=400)
@@ -223,7 +292,52 @@ class WebHandler(BaseHTTPRequestHandler):
         with JOBS_LOCK:
             JOBS[job.id] = job
 
-        thread = threading.Thread(target=_run_agent_job, args=(job.id, task, repo, max_steps, max_retries), daemon=True)
+        thread = threading.Thread(
+            target=_run_agent_job,
+            args=(job.id, task, repo, max_steps, max_retries, allow_medium, allow_high),
+            daemon=True,
+        )
+        thread.start()
+        self._send_json({"ok": True, "job": job.__dict__})
+
+    def _api_create_session(self, body: dict[str, Any]) -> None:
+        repo = str(body.get("repo", "")).strip()
+        first_message = str(body.get("first_message", "")).strip()
+        if not repo:
+            self._send_json({"ok": False, "error": "请先输入项目路径"}, status=400)
+            return
+        try:
+            session_dir = SessionManager().create_session(repo, first_message=first_message)
+            detail = SessionManager().get_detail(session_dir)
+        except Exception as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=400)
+            return
+        self._send_json({"ok": True, **detail})
+
+    def _api_session_message(self, body: dict[str, Any]) -> None:
+        session_dir = str(body.get("session_dir", "")).strip()
+        message = str(body.get("message", "")).strip()
+        max_steps = _to_int(body.get("max_steps"), 20)
+        max_retries = _to_int(body.get("max_retries"), 3)
+        allow_medium = bool(body.get("allow_medium_commands", False))
+        allow_high = bool(body.get("allow_high_risk_commands", False))
+
+        if not session_dir:
+            self._send_json({"ok": False, "error": "请先选择或创建 session"}, status=400)
+            return
+        if not message:
+            self._send_json({"ok": False, "error": "请输入消息"}, status=400)
+            return
+
+        job = WebJob(id=uuid.uuid4().hex[:12], task=message, repo="", kind="session", session_dir=session_dir)
+        with JOBS_LOCK:
+            JOBS[job.id] = job
+
+        thread = threading.Thread(
+            target=_run_session_message_job,
+            args=(job.id, session_dir, message, max_steps, max_retries, allow_medium, allow_high),
+            daemon=True,
+        )
         thread.start()
         self._send_json({"ok": True, "job": job.__dict__})
 
@@ -239,11 +353,33 @@ class WebHandler(BaseHTTPRequestHandler):
             return
         self._send_json({"ok": True, "message": "已写回原项目", "source": str(source)})
 
+    def _api_session_apply(self, body: dict[str, Any]) -> None:
+        session_dir = str(body.get("session_dir", "")).strip()
+        try:
+            source = SessionManager().apply_session(session_dir)
+        except Exception as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=400)
+            return
+        self._send_json({"ok": True, "message": "已写回原项目", "source": str(source)})
 
-def _run_agent_job(job_id: str, task: str, repo: str, max_steps: int, max_retries: int) -> None:
+
+def _run_agent_job(
+    job_id: str,
+    task: str,
+    repo: str,
+    max_steps: int,
+    max_retries: int,
+    allow_medium: bool,
+    allow_high: bool,
+) -> None:
     _job_log(job_id, "开始运行 agent")
     try:
-        agent = Orchestrator(max_steps=max_steps, max_retries=max_retries)
+        agent = Orchestrator(
+            max_steps=max_steps,
+            max_retries=max_retries,
+            allow_medium_commands=allow_medium,
+            allow_high_risk_commands=allow_high,
+        )
         state = agent.run(task, repo)
         with JOBS_LOCK:
             job = JOBS[job_id]
@@ -251,6 +387,40 @@ def _run_agent_job(job_id: str, task: str, repo: str, max_steps: int, max_retrie
             job.success = state.success
             job.run_dir = state.run_dir
             job.logs.append("运行结束，success=" + str(state.success))
+    except Exception as exc:
+        with JOBS_LOCK:
+            job = JOBS[job_id]
+            job.status = "failed"
+            job.success = False
+            job.error = str(exc)
+            job.logs.append(traceback.format_exc())
+
+
+def _run_session_message_job(
+    job_id: str,
+    session_dir: str,
+    message: str,
+    max_steps: int,
+    max_retries: int,
+    allow_medium: bool,
+    allow_high: bool,
+) -> None:
+    _job_log(job_id, "开始处理 session 消息")
+    try:
+        manager = SessionManager(
+            max_steps=max_steps,
+            max_retries=max_retries,
+            allow_medium_commands=allow_medium,
+            allow_high_risk_commands=allow_high,
+        )
+        reply = manager.handle_message(session_dir, message)
+        with JOBS_LOCK:
+            job = JOBS[job_id]
+            job.status = "finished"
+            job.success = reply.success if reply.success is not None else reply.ok
+            job.session_dir = reply.session_dir
+            job.turn_dir = reply.turn_dir
+            job.logs.append(reply.message)
     except Exception as exc:
         with JOBS_LOCK:
             job = JOBS[job_id]

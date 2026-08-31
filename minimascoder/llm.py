@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import time
 import urllib.error
 import urllib.request
 
@@ -49,14 +50,7 @@ class LLMClient:
             },
         )
 
-        try:
-            with urllib.request.urlopen(request, timeout=60) as response:
-                body = response.read().decode("utf-8")
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")
-            raise LLMError(f"模型 HTTP 错误：{exc.code} {detail}") from exc
-        except Exception as exc:
-            raise LLMError(f"模型调用失败：{type(exc).__name__}: {exc}") from exc
+        body = self._post_with_retry(request)
 
         try:
             parsed = json.loads(body)
@@ -73,6 +67,25 @@ class LLMClient:
 
         preview = json.dumps(parsed, ensure_ascii=False)[:1200]
         raise LLMError("模型返回格式无法解析，响应预览：" + preview)
+
+    def _post_with_retry(self, request: urllib.request.Request) -> str:
+        """发送请求。网络类错误短暂重试，HTTP 配置错误不重试。"""
+        last_error: Exception | None = None
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(request, timeout=60) as response:
+                    return response.read().decode("utf-8")
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode("utf-8", errors="replace")
+                raise LLMError(f"模型 HTTP 错误：{exc.code} {detail}") from exc
+            except Exception as exc:
+                last_error = exc
+                if attempt < 2:
+                    time.sleep(0.8 * (attempt + 1))
+
+        assert last_error is not None
+        hint = _network_error_hint(last_error)
+        raise LLMError(f"模型调用失败：{type(last_error).__name__}: {last_error}{hint}") from last_error
 
 
 def _extract_content(parsed: dict) -> str:
@@ -148,3 +161,15 @@ def _normalize_base_url(value: str) -> str:
     if os.getenv("OPENAI_BASE_URL_EXACT", "").strip().lower() in {"1", "true", "yes"}:
         return url
     return url + "/v1"
+
+
+def _network_error_hint(exc: Exception) -> str:
+    """给常见 Windows 网络权限错误补充更可读的提示。"""
+    text = str(exc)
+    if "WinError 10013" not in text:
+        return ""
+    return (
+        "。这通常表示当前 python.exe 进程被 Windows 防火墙、代理/VPN、"
+        "安全软件或旧的受限网页服务进程拦截。请确认网页服务是从你自己的 PowerShell "
+        "重新启动的，并允许该 Python 访问网络"
+    )

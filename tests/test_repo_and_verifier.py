@@ -30,6 +30,54 @@ def test_verifier_passes_with_diff_and_command(tmp_path):
     assert verification.passed
 
 
+def test_python_algorithm_task_accepts_successful_sample_run(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    run_dir = tmp_path / "run"
+    workdir = create_sandbox(source, run_dir)
+    (workdir / "main.py").write_text("print(62)\n", encoding="utf-8")
+
+    state = AgentState(
+        task="用 Python 实现输入输出样例算法题",
+        source_repo=str(source),
+        run_dir=str(run_dir),
+        workdir=str(workdir),
+    )
+    state.changed_files = ["main.py"]
+    state.plan = Plan(verification_command="python main.py", acceptance_criteria=["样例输入输出正确"])
+    state.command_results = [
+        CommandResult(command="python -m py_compile main.py", returncode=0),
+        CommandResult(command="python main.py", stdin="4 2\n1231\n", stdout="62\n", returncode=0),
+    ]
+
+    verification = Verifier().verify(state)
+
+    assert verification.passed
+
+
+def test_python_algorithm_task_rejects_only_py_compile(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    run_dir = tmp_path / "run"
+    workdir = create_sandbox(source, run_dir)
+    (workdir / "main.py").write_text("print(62)\n", encoding="utf-8")
+
+    state = AgentState(
+        task="用 Python 实现输入输出样例算法题",
+        source_repo=str(source),
+        run_dir=str(run_dir),
+        workdir=str(workdir),
+    )
+    state.changed_files = ["main.py"]
+    state.plan = Plan(verification_command="python -m py_compile main.py", acceptance_criteria=["样例输入输出正确"])
+    state.command_results = [CommandResult(command="python -m py_compile main.py", returncode=0)]
+
+    verification = Verifier().verify(state)
+
+    assert not verification.passed
+    assert any("stdin" in reason for reason in verification.reasons)
+
+
 def test_cpp_file_is_text_in_diff(tmp_path):
     source = tmp_path / "source"
     workdir = tmp_path / "workdir"

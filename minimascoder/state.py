@@ -104,7 +104,7 @@ class AgentState:
 
     changed_files: list[str] = field(default_factory=list)
     dirty_files: list[str] = field(default_factory=list)
-    read_windows: dict[str, str] = field(default_factory=dict)
+    read_windows: dict[str, Any] = field(default_factory=dict)
 
     tool_results: list[dict[str, Any]] = field(default_factory=list)
     command_results: list[CommandResult] = field(default_factory=list)
@@ -141,7 +141,48 @@ class AgentState:
             self.changed_files.append(path)
         if path not in self.dirty_files:
             self.dirty_files.append(path)
+        self.invalidate_read_windows(path)
         self.working_memory.changed_files = list(self.changed_files)
+
+    def record_read_window(
+        self,
+        path: str,
+        start: int,
+        end: int,
+        content: str,
+        file_hash: str = "",
+    ) -> None:
+        """记录一次读窗口，保留文件快照信息，方便后续判断是否失效。"""
+        key = f"{path}:{start}-{end}"
+        if file_hash:
+            key += f":{file_hash}"
+        self.read_windows[key] = {
+            "path": path,
+            "start": start,
+            "end": end,
+            "file_hash": file_hash,
+            "content": content,
+            "dirty": False,
+        }
+
+    def invalidate_read_windows(self, path: str) -> None:
+        """当文件被写入时，让相关读窗口失效，但保留历史痕迹。"""
+        clean = path.replace("\\", "/").strip()
+        for key, window in self.read_windows.items():
+            if isinstance(window, dict):
+                window_path = str(window.get("path", "")).replace("\\", "/")
+                if window_path == clean:
+                    window["dirty"] = True
+                    window["invalidated_by"] = "file_changed"
+                continue
+
+            if key.split(":", 1)[0].replace("\\", "/") == clean:
+                self.read_windows[key] = {
+                    "path": clean,
+                    "content": window,
+                    "dirty": True,
+                    "invalidated_by": "file_changed",
+                }
 
     def update_working_memory(self, phase: str | None = None) -> None:
         """从 AgentState 中刷新 Working Memory。"""

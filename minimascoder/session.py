@@ -47,7 +47,7 @@ TEXT_FILE_SUFFIXES = {
 
 @dataclass
 class SessionMeta:
-    """一个历史会话的基础信息。"""
+    """单个会话的基础信息。"""
 
     session_id: str
     title: str
@@ -66,7 +66,7 @@ class SessionMeta:
 
 @dataclass
 class SessionReply:
-    """处理一轮用户消息后的返回结果。"""
+    """处理一轮消息后的返回结果。"""
 
     ok: bool
     message: str
@@ -76,10 +76,11 @@ class SessionReply:
     success: bool | None = None
     verification_status: str = "not_verified"
     error: str = ""
+    process: str = ""
 
 
 class SessionManager:
-    """管理多轮会话：历史、沙箱、对话、turn 和累计 diff。"""
+    """管理多轮会话、转轮、上下文和回写。"""
 
     def __init__(
         self,
@@ -122,10 +123,18 @@ class SessionManager:
         )
         self._write_meta(session_dir, meta)
         self._write_session_diff(session_dir, meta)
+        self._write_turn_checkpoint(
+            session_dir,
+            0,
+            meta,
+            IntentDecision("coding_task", 0.0, "", "initial"),
+            SessionReply(True, "新建会话，尚未执行任务。", _display_path(session_dir)),
+            session_dir,
+        )
         return session_dir
 
     def list_sessions(self) -> list[dict[str, Any]]:
-        """列出历史会话，供 CLI 和网页端展示。"""
+        """列出历史会话。"""
         items = []
         for path in sorted(self.sessions_root.glob("session_*"), reverse=True):
             if not path.is_dir():
@@ -154,7 +163,7 @@ class SessionManager:
         }
 
     def handle_message(self, session_dir: str | Path, user_input: str) -> SessionReply:
-        """处理一轮用户消息。根据 IntentAgent 的判断分发到不同逻辑。"""
+        """处理一轮用户消息。"""
         path = self.resolve_session_dir(session_dir)
         meta = self._require_meta(path)
         text = user_input.strip()
@@ -167,8 +176,6 @@ class SessionManager:
         logger.write_text("input.txt", text)
         self._append_conversation(path, turn_number, "user", text)
 
-        # 显式斜杠命令和非常明确的状态查询属于本地控制指令，
-        # 不需要为了它们调用 LLM。自然语言复杂意图仍交给 IntentAgent。
         decision = self._local_control_intent(text)
         if not decision:
             decision = self._classify_intent(path, meta, text)
@@ -215,13 +222,14 @@ class SessionManager:
                 error=message,
             )
 
-        self._append_conversation(path, turn_number, "agent", reply.message, intent=decision.intent)
+        self._append_conversation(path, turn_number, "agent", reply.message, intent=decision.intent, process=reply.process)
         meta = self._refresh_meta(path, meta, reply)
         self._write_meta(path, meta)
+        self._write_turn_checkpoint(path, turn_number, meta, decision, reply, turn_dir)
         return reply
 
     def apply_session(self, session_dir: str | Path) -> Path:
-        """把会话 workdir 中的结果复制回原项目。调用方必须让用户先确认。"""
+        """把会话 workdir 中的结果复制回原项目。"""
         path = self.resolve_session_dir(session_dir)
         meta = self._require_meta(path)
         source = Path(meta.source_repo).resolve()
@@ -249,7 +257,7 @@ class SessionManager:
         return source
 
     def resolve_session_dir(self, value: str | Path) -> Path:
-        """把用户传入的 session 路径限制在 sessions_root 里。"""
+        """把用户传入的 session 路径限制在 sessions_root 内。"""
         raw = str(value).strip()
         if not raw:
             raise ValueError("session 目录不能为空")
@@ -285,15 +293,15 @@ class SessionManager:
             return decision
 
     def _local_control_intent(self, user_input: str) -> IntentDecision | None:
-        """处理明确的本地控制命令，避免无意义消耗模型调用。"""
+        """处理明确的本地命令，避免浪费 LLM 调用。"""
         text = user_input.strip()
         lower = text.lower()
 
         if lower in {"/status", "status"} or text in {"查看状态", "查看当前会话状态", "当前会话状态"}:
-            return IntentDecision("status_request", 1.0, "查看当前会话状态", "本地控制命令，不需要调用 LLM")
+            return IntentDecision("status_request", 1.0, text, "本地控制命令，不需要调用 LLM")
 
         if lower in {"/test", "/verify"}:
-            return IntentDecision("verification", 1.0, "运行当前会话的验证命令", "本地控制命令，不需要调用 LLM")
+            return IntentDecision("verification", 1.0, text, "本地控制命令，不需要调用 LLM")
 
         if lower in {"/apply", "apply"}:
             return IntentDecision("apply_request", 1.0, text, "本地控制命令，不需要调用 LLM")
@@ -333,7 +341,13 @@ class SessionManager:
         shutil.rmtree(before_dir, ignore_errors=True)
 
         self._write_session_diff(session_dir, meta)
-        message = _coding_message(state)
+        summary_context = self._coding_summary_context(session_dir, turn_dir, meta, decision, state, turn_diff)
+        process = self._coding_process_text(decision, summary_context)
+        try:
+            message = self.answer_agent.summarize_run(summary_context)
+        except Exception as exc:
+            message = _coding_summary_fallback(state, turn_diff)
+            message += "\n\nAnswerAgent 总结失败，以上是本地回退版本。错误：" + str(exc)
         return SessionReply(
             ok=True,
             message=message,
@@ -342,6 +356,7 @@ class SessionManager:
             intent=decision.intent,
             success=state.success,
             verification_status=state.verification.status,
+            process=process,
         )
 
     def _handle_question(
@@ -352,12 +367,162 @@ class SessionManager:
         decision: IntentDecision,
     ) -> SessionReply:
         context = self._answer_context(session_dir, meta, decision.normalized_task)
+        process = self._question_process_text(decision, context)
         try:
             answer = self.answer_agent.answer(context)
         except Exception as exc:
             answer = self._status_text(meta, turn_offset=1) + "\n\nAnswerAgent 调用失败，以上是本地会话状态摘要。错误：" + str(exc)
         (turn_dir / "final_report.md").write_text(answer + "\n", encoding="utf-8")
-        return SessionReply(True, answer, _display_path(session_dir), _display_path(turn_dir), decision.intent)
+        return SessionReply(True, answer, _display_path(session_dir), _display_path(turn_dir), decision.intent, process=process)
+
+    def _coding_summary_context(
+        self,
+        session_dir: Path,
+        turn_dir: Path,
+        meta: SessionMeta,
+        decision: IntentDecision,
+        state: AgentState,
+        turn_diff: str,
+    ) -> dict[str, Any]:
+        report_path = Path(state.run_dir) / "final_report.md"
+        report_text = _read_text(report_path)
+        return {
+            "task": decision.normalized_task,
+            "session": {
+                "session_id": meta.session_id,
+                "title": meta.title,
+                "turn_count": meta.turn_count + 1,
+                "source_repo": _display_path(Path(meta.source_repo)),
+                "workdir": _display_path(Path(meta.workdir)),
+            },
+            "result": {
+                "success": state.success,
+                "verification_status": state.verification.status,
+                "verification_reasons": state.verification.reasons,
+                "latest_error": state.latest_error,
+                "retry_count": state.retry_count,
+                "replan_count": state.replan_count,
+                "step_count": state.step_count,
+                "changed_files": state.changed_files,
+            },
+            "plan": {
+                "goal": state.plan.goal,
+                "steps": state.plan.steps,
+                "target_files": state.plan.target_files,
+                "verification_command": state.plan.verification_command,
+                "test_policy": state.plan.test_policy,
+                "acceptance_criteria": state.plan.acceptance_criteria,
+            },
+            "command_results": _compact_command_results(state.command_results),
+            "recent_events": _compact_events(state.event_memory),
+            "report_preview": _clip_text(report_text, 5000),
+            "diff_preview": _clip_text(turn_diff, 5000),
+        }
+
+    def _question_process_text(self, decision: IntentDecision, context: dict[str, Any]) -> str:
+        """给前端展示的协作过程。"""
+        session = context.get("session", {})
+        relevant_files = context.get("relevant_files", [])
+        snippets = context.get("latest_changed_file_snippets", [])
+        recent = context.get("recent_conversation", [])
+        lines = [
+            "## 协作过程",
+            "",
+            "1. IntentAgent 判断本轮属于提问而不是代码修改任务。",
+        ]
+        if decision.reason:
+            lines.append(f"   - 依据: {decision.reason}")
+        lines.extend(
+            [
+                "2. SessionManager 组装回答上下文。",
+                f"   - recent_conversation: {len(recent)} 条",
+                f"   - relevant_files: {len(relevant_files)} 个",
+                f"   - latest_changed_file_snippets: {len(snippets)} 个",
+            ]
+        )
+        if isinstance(session, dict) and session.get("verification_status"):
+            lines.append(f"   - verification_status: {session.get('verification_status')}")
+        lines.extend(
+            [
+                "3. AnswerAgent 基于真实文件、最近对话和差异摘要生成最终回答。",
+                "4. 协作过程默认折叠展示，用户点击按钮后再展开查看。",
+            ]
+        )
+        return "\n".join(lines)
+
+    def _coding_process_text(self, decision: IntentDecision, context: dict[str, Any]) -> str:
+        """整理 coding task 中各个 agent 的外部协作过程。"""
+        result = context.get("result", {})
+        plan = context.get("plan", {})
+        commands = context.get("command_results", [])
+        events = context.get("recent_events", [])
+
+        changed_files = result.get("changed_files", []) if isinstance(result, dict) else []
+        steps = plan.get("steps", []) if isinstance(plan, dict) else []
+        target_files = plan.get("target_files", []) if isinstance(plan, dict) else []
+        verification_command = plan.get("verification_command", "") if isinstance(plan, dict) else ""
+
+        lines = [
+            "## 协作过程",
+            "",
+            "1. IntentAgent 判断本轮属于代码任务。",
+        ]
+        if decision.reason:
+            lines.append(f"   - 依据: {decision.reason}")
+
+        lines.extend(
+            [
+                "2. SessionManager 准备会话沙箱和本轮任务上下文。",
+                "   - 代码修改只发生在当前会话的 workdir 中，原项目不会被直接改动。",
+                "3. PlannerAgent 生成任务计划。",
+                f"   - goal: {plan.get('goal', '') if isinstance(plan, dict) else ''}",
+                f"   - steps: {len(steps)} 个",
+                f"   - target_files: {_join_names(target_files)}",
+                f"   - verification_command: {verification_command or '未指定'}",
+                "4. EngineerAgent 根据计划调用本地工具读文件、写文件和执行命令。",
+                f"   - changed_files: {_join_names(changed_files)}",
+                f"   - command_count: {len(commands)}",
+            ]
+        )
+
+        if commands:
+            lines.append("   - 最近命令:")
+            for item in commands[-3:]:
+                if not isinstance(item, dict):
+                    continue
+                command = str(item.get("command", ""))
+                returncode = item.get("returncode")
+                ok = item.get("ok")
+                lines.append(f"     - `{command}` -> returncode={returncode}, ok={ok}")
+
+        verification_status = result.get("verification_status", "") if isinstance(result, dict) else ""
+        lines.extend(
+            [
+                "5. Verifier 根据命令结果和验证规则判断任务是否通过。",
+                f"   - verification_status: {verification_status or 'not_verified'}",
+            ]
+        )
+
+        reasons = result.get("verification_reasons", []) if isinstance(result, dict) else []
+        if reasons:
+            lines.append("   - verification_reasons:")
+            for reason in reasons[:3]:
+                lines.append(f"     - {reason}")
+
+        judge_events = [item for item in events if isinstance(item, dict) and item.get("type") == "judge"]
+        if judge_events:
+            lines.extend(
+                [
+                    "6. JudgeAgent 在硬规则验证失败后分析失败原因，并给出下一步建议。",
+                    f"   - judge_events: {len(judge_events)}",
+                ]
+            )
+            final_step = "7"
+        else:
+            final_step = "6"
+
+        lines.append(f"{final_step}. AnswerAgent 将运行结果、修改文件、验证证据整合成最终回复。")
+        return "\n".join(lines)
 
     def _handle_status(
         self,
@@ -428,6 +593,38 @@ class SessionManager:
             meta.summary = _limit_line(reply.message, 220)
         return meta
 
+    def _write_turn_checkpoint(
+        self,
+        session_dir: Path,
+        turn_number: int,
+        meta: SessionMeta,
+        decision: IntentDecision,
+        reply: SessionReply,
+        turn_dir: Path,
+    ) -> None:
+        """保存每轮结束后的轻量快照。"""
+        checkpoint_dir = session_dir / "checkpoints"
+        checkpoint_dir.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "turn": turn_number,
+            "session_id": meta.session_id,
+            "intent": asdict(decision),
+            "reply": {
+                "ok": reply.ok,
+                "message": reply.message,
+                "success": reply.success,
+                "verification_status": reply.verification_status,
+                "error": reply.error,
+                "process": reply.process,
+            },
+            "meta": asdict(meta),
+            "turn_dir": _display_path(turn_dir),
+            "saved_at": now_text(),
+        }
+        text = json.dumps(payload, ensure_ascii=False, indent=2)
+        (checkpoint_dir / f"turn_{turn_number:03d}.json").write_text(text + "\n", encoding="utf-8")
+        (checkpoint_dir / "latest.json").write_text(text + "\n", encoding="utf-8")
+
     def _write_session_diff(self, session_dir: Path, meta: SessionMeta) -> str:
         diff_text = make_diff(meta.source_repo, meta.workdir)
         (session_dir / "session_diff.patch").write_text(diff_text or "# No changes\n", encoding="utf-8")
@@ -446,16 +643,13 @@ class SessionManager:
         return "这是一个多轮 coding agent 会话中的新一轮任务。\n" + json.dumps(context, ensure_ascii=False, indent=2)
 
     def _answer_context(self, session_dir: Path, meta: SessionMeta, question: str) -> dict[str, Any]:
-        """构造 AnswerAgent 的上下文包。
-
-        普通聊天历史只能说明“用户说过什么”，但解释代码时还需要真实代码、
-        最近 diff 和运行报告。所以这里会主动从当前会话沙箱里取证据。
-        """
+        """构造 AnswerAgent 的上下文包。"""
         repo = inspect_project(meta.workdir)
         turns = self._read_turns(session_dir)
         conversation = self._conversation_with_turn_reports(session_dir, turns)
         workdir = Path(meta.workdir)
-        relevant_paths = self._select_relevant_files(workdir, question, meta.changed_files, turns)
+        latest_turn_files = _paths_from_diff(str(turns[0].get("diff", ""))) if turns else []
+        relevant_paths = self._select_relevant_files(workdir, question, meta.changed_files, turns, latest_turn_files)
         return {
             "question": question,
             "session": {
@@ -464,9 +658,9 @@ class SessionManager:
                 "verification_status": meta.last_verification_status,
                 "has_unapplied_changes": meta.has_unapplied_changes,
             },
-            "recent_conversation": conversation[-12:],
-            "latest_turn_evidence": self._latest_turn_evidence(turns, limit=3),
+            "recent_conversation": conversation[-16:],
             "session_diff": _clip_text(_read_text(session_dir / "session_diff.patch"), ANSWER_DIFF_LIMIT),
+            "latest_changed_file_snippets": self._read_relevant_files(workdir, latest_turn_files[:ANSWER_MAX_FILES]),
             "relevant_files": self._read_relevant_files(workdir, relevant_paths),
             "repo_summary": repo.output if repo.ok else repo.error,
         }
@@ -477,12 +671,9 @@ class SessionManager:
         question: str,
         changed_files: list[str],
         turns: list[dict[str, Any]],
+        latest_turn_files: list[str] | None = None,
     ) -> list[str]:
-        """为解释类回答选择最相关的文件。
-
-        选择顺序很朴素：用户点名的文件最优先，其次是本会话修改过的文件，
-        再其次是最近 diff 里出现的文件。如果都没有，就选常见入口文件。
-        """
+        """为解释类回答选择最相关的文件。"""
         files = self._list_workdir_files(workdir)
         selected: list[str] = []
 
@@ -491,14 +682,12 @@ class SessionManager:
             if clean and clean in files and clean not in selected and _is_answer_text_file(clean):
                 selected.append(clean)
 
-        # 1. 用户问题里直接提到的文件名或路径。
         lower_question = question.lower()
         for path in files:
             name = Path(path).name.lower()
             if path.lower() in lower_question or name in lower_question:
                 add(path)
 
-        # 2. 用户问题里如果提到函数名/变量名，就找包含这些名字的文件。
         tokens = _question_code_tokens(question)
         for path in files:
             if not tokens or len(selected) >= ANSWER_MAX_FILES:
@@ -512,16 +701,16 @@ class SessionManager:
             if any(token.lower() in content for token in tokens):
                 add(path)
 
-        # 3. 本会话累计修改过的文件。
+        for path in latest_turn_files or []:
+            add(path)
+
         for path in changed_files:
             add(path)
 
-        # 4. 最近几轮 diff 中出现的文件。
         for turn in turns[:3]:
             for path in _paths_from_diff(str(turn.get("diff", ""))):
                 add(path)
 
-        # 5. 如果用户没有点名，且 changed_files 为空，就补几个常见入口/测试文件。
         if not selected:
             for preferred in ["main.py", "app.py", "todo.py", "test_main.py", "test_todo.py", "README.md"]:
                 add(preferred)
@@ -535,7 +724,7 @@ class SessionManager:
         return selected[:ANSWER_MAX_FILES]
 
     def _read_relevant_files(self, workdir: Path, paths: list[str]) -> list[dict[str, Any]]:
-        """读取候选文件内容，并控制单个文件长度，避免上下文过大。"""
+        """读取候选文件内容。"""
         result = []
         root = workdir.resolve()
         for rel in paths:
@@ -555,41 +744,9 @@ class SessionManager:
             )
         return result
 
-    def _latest_turn_evidence(self, turns: list[dict[str, Any]], limit: int = 3) -> list[dict[str, Any]]:
-        """提取最近几轮的报告、diff、命令结果，帮助回答“刚才做了什么”。"""
-        evidence = []
-        for turn in turns[:limit]:
-            commands = []
-            for command in turn.get("commands", [])[:5]:
-                if not isinstance(command, dict):
-                    continue
-                commands.append(
-                    {
-                        "command": command.get("command", ""),
-                        "returncode": command.get("returncode"),
-                        "error": command.get("error", ""),
-                        "stdout_preview": _clip_text(str(command.get("stdout", "")), 1000),
-                        "stderr_preview": _clip_text(str(command.get("stderr", "")), 1000),
-                    }
-                )
-
-            evidence.append(
-                {
-                    "turn": turn.get("turn"),
-                    "intent": _turn_intent(turn),
-                    "report_preview": _clip_text(str(turn.get("report", "")), ANSWER_REPORT_LIMIT),
-                    "diff_preview": _clip_text(str(turn.get("diff", "")), ANSWER_DIFF_LIMIT),
-                    "commands": commands,
-                    "verification": turn.get("verification", {}),
-                    "metrics": turn.get("metrics", {}),
-                }
-            )
-        return evidence
-
     def _status_text(self, meta: SessionMeta, turn_offset: int = 0) -> str:
         changed = "\n".join("- `" + item + "`" for item in meta.changed_files) or "- 无"
         return f"""# 当前会话状态
-
 - session: `{meta.session_id}`
 - title: {meta.title}
 - source_repo: `{meta.source_repo}`
@@ -664,6 +821,7 @@ class SessionManager:
         role: str,
         content: str,
         intent: str = "",
+        process: str = "",
     ) -> None:
         record = {
             "time": now_text(),
@@ -673,6 +831,8 @@ class SessionManager:
         }
         if intent:
             record["intent"] = intent
+        if process:
+            record["process"] = process
         path = session_dir / "conversation.jsonl"
         with path.open("a", encoding="utf-8") as file:
             file.write(json.dumps(record, ensure_ascii=False) + "\n")
@@ -709,6 +869,8 @@ class SessionManager:
                     "intent": _read_json(turn_dir / "intent.json"),
                     "report": _read_text(turn_dir / "final_report.md"),
                     "diff": _read_text(turn_dir / "turn_diff.patch"),
+                    "events": self._read_jsonl(turn_dir / "events.jsonl"),
+                    "tool_calls": self._read_jsonl(turn_dir / "tool_calls.jsonl"),
                     "commands": self._read_jsonl(turn_dir / "command_results.jsonl"),
                     "verification": _read_json(turn_dir / "verification.json"),
                     "metrics": _read_json(turn_dir / "metrics.json"),
@@ -717,8 +879,20 @@ class SessionManager:
         return turns
 
     def _conversation_with_turn_reports(self, session_dir: Path, turns: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """读取对话历史；旧会话缺 agent 消息时，从 turn 报告补一个展示气泡。"""
+        """把 turn 报告补成 agent 气泡。"""
         conversation = self._read_jsonl(session_dir / "conversation.jsonl")
+        turns_by_number = {
+            int(item.get("turn", 0)): item
+            for item in turns
+            if int(item.get("turn", 0)) > 0
+        }
+        for item in conversation:
+            if item.get("role") != "agent" or item.get("process"):
+                continue
+            turn = turns_by_number.get(int(item.get("turn", 0)))
+            if turn:
+                item["process"] = _agent_process_from_turn(turn)
+
         agent_turns = {
             int(item.get("turn", 0))
             for item in conversation
@@ -739,6 +913,7 @@ class SessionManager:
                     "role": "agent",
                     "intent": _turn_intent(turn),
                     "content": _agent_message_from_turn(turn),
+                    "process": _agent_process_from_turn(turn),
                     "restored": True,
                 }
             )
@@ -747,6 +922,16 @@ class SessionManager:
             conversation,
             key=lambda item: (int(item.get("turn", 0)), 0 if item.get("role") == "user" else 1),
         )
+
+    def _read_latest_turn_checkpoint(self, session_dir: Path) -> dict[str, Any]:
+        checkpoint_dir = session_dir / "checkpoints"
+        latest = checkpoint_dir / "latest.json"
+        if latest.exists():
+            return _read_json(latest)
+        items = sorted(checkpoint_dir.glob("turn_*.json"))
+        if not items:
+            return {}
+        return _read_json(items[-1])
 
     def _count_turns(self, session_dir: Path) -> int:
         turns_root = session_dir / "turns"
@@ -770,15 +955,77 @@ class SessionManager:
         return sorted(files)
 
 
-def _coding_message(state: AgentState) -> str:
-    changed = ", ".join(state.changed_files) if state.changed_files else "无"
-    return (
-        "本轮 coding task 已结束。\n"
-        f"- success: {state.success}\n"
-        f"- verification: {state.verification.status}\n"
-        f"- changed_files: {changed}\n"
-        f"- report: {Path(state.run_dir) / 'final_report.md'}"
-    )
+def _coding_summary_fallback(state: AgentState, turn_diff: str) -> str:
+    changed = "\n".join(f"- `{path}`" for path in state.changed_files) or "- 无"
+    reasons = "\n".join(f"- {item}" for item in state.verification.reasons) or "- 无"
+    commands = []
+    for item in state.command_results[-4:]:
+        commands.append(f"- `{item.command}` -> returncode={item.returncode}, ok={item.ok}")
+    command_text = "\n".join(commands) or "- 无"
+    diff_lines = _clip_text(turn_diff, 2000)
+    return f"""## 本轮完成说明
+
+这次 coding task 已完成，下面是简要总结。
+
+### 修改内容
+{changed}
+
+### 验证结果
+- success: `{state.success}`
+- verification: `{state.verification.status}`
+
+### 命令记录
+{command_text}
+
+### 主要依据
+{reasons}
+
+### Diff 片段
+```diff
+{diff_lines}
+```
+"""
+
+
+def _compact_command_results(results: list[CommandResult]) -> list[dict[str, Any]]:
+    items = []
+    for result in results[-6:]:
+        items.append(
+            {
+                "command": result.command,
+                "returncode": result.returncode,
+                "ok": result.ok,
+                "risk_level": result.risk_level,
+                "approval_required": result.approval_required,
+                "error": result.error,
+                "stdout_preview": _clip_text(result.stdout, 800),
+                "stderr_preview": _clip_text(result.stderr, 800),
+            }
+        )
+    return items
+
+
+def _compact_events(events: list[Any]) -> list[dict[str, Any]]:
+    items = []
+    for event in events[-10:]:
+        if hasattr(event, "step"):
+            items.append(
+                {
+                    "step": getattr(event, "step", 0),
+                    "type": getattr(event, "type", ""),
+                    "message": getattr(event, "message", ""),
+                }
+            )
+            continue
+        if isinstance(event, dict):
+            items.append(
+                {
+                    "step": int(event.get("step", 0)),
+                    "type": str(event.get("type", "")),
+                    "message": str(event.get("message", "")),
+                }
+            )
+    return items
 
 
 def _verification_report(command: str, result: CommandResult, status: str, reasons: list[str]) -> str:
@@ -823,7 +1070,7 @@ def _turn_intent(turn: dict[str, Any]) -> str:
 
 
 def _agent_message_from_turn(turn: dict[str, Any]) -> str:
-    """把 turn 详情变成聊天气泡里适合阅读的简短回复。"""
+    """把 turn 详情压缩成适合聊天气泡的一段话。"""
     metrics = turn.get("metrics", {})
     verification = turn.get("verification", {})
     changed = metrics.get("changed_files", []) if isinstance(metrics, dict) else []
@@ -850,6 +1097,97 @@ def _agent_message_from_turn(turn: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _agent_process_from_turn(turn: dict[str, Any]) -> str:
+    """从历史 turn 文件恢复可展示的协作过程。"""
+    intent = _turn_intent(turn)
+    metrics = turn.get("metrics", {})
+    verification = turn.get("verification", {})
+    commands = turn.get("commands", [])
+    events = turn.get("events", [])
+    tool_calls = turn.get("tool_calls", [])
+
+    if not isinstance(metrics, dict):
+        metrics = {}
+    if not isinstance(verification, dict):
+        verification = {}
+    if not isinstance(commands, list):
+        commands = []
+    if not isinstance(events, list):
+        events = []
+    if not isinstance(tool_calls, list):
+        tool_calls = []
+
+    changed_files = metrics.get("changed_files", [])
+    command_count = len(commands) or int(metrics.get("command_count", 0) or 0)
+    tool_call_count = len(tool_calls) or int(metrics.get("tool_call_count", 0) or 0)
+    status = verification.get("status") or metrics.get("verification_status") or "not_verified"
+    reasons = verification.get("reasons", [])
+    if not isinstance(reasons, list):
+        reasons = [str(reasons)]
+
+    lines = [
+        "## 协作过程",
+        "",
+        f"1. IntentAgent 将本轮识别为 {intent}。",
+        "2. SessionManager 读取会话状态，并把本轮结果写入 turn 目录。",
+    ]
+
+    if intent == "coding_task":
+        lines.extend(
+            [
+                "3. PlannerAgent 生成或回退得到执行计划。",
+                "4. EngineerAgent 调用工具修改代码并运行命令。",
+                f"   - tool_call_count: {tool_call_count}",
+                f"   - command_count: {command_count}",
+                f"   - changed_files: {_join_names(changed_files)}",
+            ]
+        )
+        if commands:
+            lines.append("   - 最近命令:")
+            for item in commands[-3:]:
+                if not isinstance(item, dict):
+                    continue
+                command = str(item.get("command", ""))
+                returncode = item.get("returncode")
+                ok = item.get("ok")
+                lines.append(f"     - `{command}` -> returncode={returncode}, ok={ok}")
+        lines.extend(
+            [
+                "5. Verifier 根据验证命令和本地证据判断结果。",
+                f"   - verification_status: {status}",
+            ]
+        )
+        if any(isinstance(item, dict) and item.get("type") == "judge" for item in events):
+            lines.append("6. JudgeAgent 在验证失败时分析失败类型和后续建议。")
+            lines.append("7. AnswerAgent 整合运行结果，生成用户可读回复。")
+        else:
+            lines.append("6. AnswerAgent 整合运行结果，生成用户可读回复。")
+    elif intent == "verification":
+        lines.extend(
+            [
+                "3. Verifier 重新运行验证命令并记录输出。",
+                f"   - verification_status: {status}",
+                f"   - command_count: {len(commands)}",
+                "4. SessionManager 将验证结果写入对话记录。",
+            ]
+        )
+    else:
+        lines.extend(
+            [
+                "3. AnswerAgent 基于会话上下文生成回复。",
+                "4. SessionManager 将回复保存到会话历史。",
+            ]
+        )
+
+    if reasons:
+        lines.append("")
+        lines.append("### 验证依据")
+        for reason in reasons[:3]:
+            lines.append(f"- {reason}")
+
+    return "\n".join(lines)
+
+
 def _extract_report_result(report: str) -> str:
     marker = "## 结果"
     if marker in report:
@@ -860,7 +1198,7 @@ def _extract_report_result(report: str) -> str:
 
 
 def _paths_from_diff(diff_text: str) -> list[str]:
-    """从 unified diff 中提取相对文件路径。"""
+    """从 unified diff 里提取相对文件路径。"""
     paths = []
     for line in diff_text.splitlines():
         if line.startswith("+++ b/") or line.startswith("--- a/"):
@@ -880,7 +1218,7 @@ def _is_answer_text_file(path: str) -> bool:
 
 
 def _clip_text(text: str, limit: int) -> str:
-    """限制上下文长度，保留开头内容并说明发生了截断。"""
+    """限制上下文长度。"""
     if len(text) <= limit:
         return text
     omitted = len(text) - limit
@@ -888,7 +1226,7 @@ def _clip_text(text: str, limit: int) -> str:
 
 
 def _question_code_tokens(question: str) -> list[str]:
-    """从问题中提取像函数名、类名、变量名这样的代码标识符。"""
+    """从问题中提取函数名、类名、变量名等标识符。"""
     tokens = []
     for token in re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", question):
         if token.lower() in {"the", "and", "for", "with", "this", "that", "python"}:
@@ -914,6 +1252,15 @@ def _make_title(first_message: str, repo_name: str) -> str:
     if not text:
         return repo_name + " 开发会话"
     return _limit_line(text, 30)
+
+
+def _join_names(items: Any, limit: int = 6) -> str:
+    if not isinstance(items, list) or not items:
+        return "无"
+    names = [str(item) for item in items[:limit]]
+    if len(items) > limit:
+        names.append(f"... 共 {len(items)} 项")
+    return ", ".join(names)
 
 
 def _limit_line(text: str, limit: int) -> str:

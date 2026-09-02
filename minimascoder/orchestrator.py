@@ -4,6 +4,7 @@ from dataclasses import asdict
 from pathlib import Path
 import shutil
 
+from minimascoder.checkpoint import save_run_checkpoint
 from minimascoder.agents.engineer import EngineerAgent
 from minimascoder.agents.judge import JudgeAgent
 from minimascoder.agents.planner import PlannerAgent
@@ -15,7 +16,7 @@ from minimascoder.runtime.logger import RunLogger
 from minimascoder.runtime.reporter import Reporter
 from minimascoder.runtime.sandbox import create_sandbox, make_run_dir
 from minimascoder.state import AgentState, Plan, ToolResult, Verification
-from minimascoder.tools.registry import READ_ONLY_TOOLS, WRITE_TOOLS, ToolRegistry
+from minimascoder.tools.registry import WRITE_TOOLS, ToolRegistry
 from minimascoder.tools.repo_tools import inspect_project
 from minimascoder.tools.shell_tools import run_command
 from minimascoder.verifier import Verifier
@@ -83,7 +84,9 @@ class Orchestrator:
         state.add_event("start", "创建 sandbox", {"workdir": str(workdir)})
 
         self._inspect(state, logger)
+        self._save_checkpoint(state, "inspect", "inspect")
         self._plan(state, logger)
+        self._save_checkpoint(state, "plan", "planning")
         if state.latest_error.startswith("LLMError") and state.plan.goal == state.task:
             state.finished = True
             state.success = False
@@ -96,7 +99,10 @@ class Orchestrator:
             logger.write_json("working_memory.json", asdict(state.working_memory))
 
             try:
-                packet = self.context.build_for_engineer(state)
+                packet = self.context.build_for_engineer(
+                    state,
+                    tools.catalog(stage=state.working_memory.current_phase, task=state.task, limit=8),
+                )
                 logger.write_text("latest_context_packet.json", packet)
                 action = self.engineer.next_action(packet)
             except ProtocolError as exc:
@@ -108,6 +114,7 @@ class Orchestrator:
                 break
 
             self._handle_action(state, logger, tools, action)
+            self._save_checkpoint(state, f"action:{action.type}", "engineer")
 
         if not state.finished:
             state.finished = True
@@ -116,6 +123,7 @@ class Orchestrator:
             state.add_event("stop", state.latest_error)
             logger.event("stop", state.latest_error)
 
+        self._save_checkpoint(state, "run_end", state.working_memory.current_phase or "done")
         self.reporter.write_outputs(state)
         logger.write_json("state.json", state.to_dict())
         return state
@@ -198,7 +206,7 @@ class Orchestrator:
         for call in calls:
             name = str(call.get("tool", ""))
             args = call.get("args", {})
-            if name not in READ_ONLY_TOOLS:
+            if not tools.is_read_only(name):
                 result = ToolResult(False, name, error="批量 tool_calls 只允许只读工具")
                 self._record_tool_result(state, logger, name, args if isinstance(args, dict) else {}, result)
                 continue
@@ -220,9 +228,15 @@ class Orchestrator:
 
         if name == "read_file_window" and result.ok:
             path = str(args.get("path", ""))
-            start = str(args.get("start", 1))
-            end = str(args.get("end", 120))
-            state.read_windows[f"{path}:{start}-{end}"] = result.output
+            start = int(args.get("start", 1) or 1)
+            end = int(args.get("end", 120) or 120)
+            state.record_read_window(
+                path=path,
+                start=start,
+                end=end,
+                content=result.output,
+                file_hash=str(result.data.get("file_hash", "")),
+            )
             if path in state.dirty_files:
                 state.dirty_files.remove(path)
 
@@ -262,12 +276,14 @@ class Orchestrator:
         state.verification = self.verifier.verify(state)
         logger.write_json("verification.json", asdict(state.verification))
         state.update_working_memory("verify")
+        self._save_checkpoint(state, "verification", "verify")
 
         if state.verification.passed:
             state.success = True
             state.finished = True
             state.add_event("verified", "Verifier 判断任务完成", asdict(state.verification))
             logger.event("verified", "Verifier 判断任务完成")
+            self._save_checkpoint(state, "verified", "verify")
         else:
             self._judge_failed_verification(state, logger)
             logger.write_json("verification.json", asdict(state.verification))
@@ -284,11 +300,13 @@ class Orchestrator:
                 state.finished = True
                 state.success = False
                 logger.event("stop", "Judge 判断不适合继续自动返工")
+                self._save_checkpoint(state, "verification_stop", "verify")
                 return
             if state.retry_count >= state.max_retries:
                 state.finished = True
                 state.success = False
                 logger.event("stop", "达到最大重试次数")
+                self._save_checkpoint(state, "max_retries", "verify")
 
     def _handle_final(self, state: AgentState, logger: RunLogger, message: str) -> None:
         state.add_event("final_request", message)
@@ -297,6 +315,7 @@ class Orchestrator:
         if state.verification.passed:
             state.success = True
             state.finished = True
+            self._save_checkpoint(state, "final_passed", "verify")
         else:
             self._judge_failed_verification(state, logger)
             logger.write_json("verification.json", asdict(state.verification))
@@ -304,6 +323,7 @@ class Orchestrator:
                 # 如果模型想结束但还没验证，就强制跑计划里的验证命令。
                 command = state.plan.verification_command or "python -m pytest -q"
                 self._run_command_and_verify(state, logger, command)
+            self._save_checkpoint(state, "final_failed", "verify")
 
     def _judge_failed_verification(self, state: AgentState, logger: RunLogger) -> None:
         """硬规则失败后，让 LLM Judge 判断失败类型和下一步建议。"""
@@ -365,6 +385,14 @@ class Orchestrator:
         state.working_memory.facts.append(message)
         state.add_event(error_type, message)
         logger.event(error_type, message)
+
+    def _save_checkpoint(self, state: AgentState, reason: str, stage: str) -> None:
+        if not state.run_dir:
+            return
+        try:
+            save_run_checkpoint(state, reason=reason, stage=stage)
+        except Exception:
+            return
 
 
 def _guess_test_policy(task: str) -> str:

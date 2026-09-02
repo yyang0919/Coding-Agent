@@ -1,6 +1,7 @@
+import json
 from pathlib import Path
 
-from minimascoder.agents.intent import fallback_intent
+from minimascoder.agents.intent import IntentDecision, fallback_intent
 from minimascoder.session import SessionManager
 
 
@@ -74,6 +75,46 @@ def test_status_command_does_not_call_llm(tmp_path):
     assert "turn_count: `1`" in reply.message
 
 
+def test_status_turn_writes_checkpoint(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "app.py").write_text("value = 1\n", encoding="utf-8")
+
+    manager = SessionManager(sessions_root=tmp_path / "sessions")
+    session_dir = manager.create_session(str(source), first_message="状态测试")
+    manager.handle_message(session_dir, "/status")
+
+    checkpoint_path = session_dir / "checkpoints" / "latest.json"
+    payload = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+
+    assert payload["turn"] == 1
+    assert payload["reply"]["verification_status"] == "not_verified"
+
+
+def test_question_turn_persists_collaboration_process(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "app.py").write_text("value = 1\n", encoding="utf-8")
+
+    manager = SessionManager(sessions_root=tmp_path / "sessions")
+    session_dir = manager.create_session(str(source), first_message="解释一下这段代码")
+
+    monkeypatch.setattr(
+        manager,
+        "_classify_intent",
+        lambda *args, **kwargs: IntentDecision("question", 1.0, "解释一下这段代码", "用户希望得到代码解释"),
+    )
+    monkeypatch.setattr(manager.answer_agent, "answer", lambda context: "这里是答案")
+
+    reply = manager.handle_message(session_dir, "请解释一下这段代码")
+    detail = manager.get_detail(session_dir)
+    agent_messages = [item for item in detail["conversation"] if item["role"] == "agent"]
+
+    assert reply.process.startswith("## 协作过程")
+    assert agent_messages[-1]["process"].startswith("## 协作过程")
+    assert "IntentAgent" in agent_messages[-1]["process"]
+
+
 def test_detail_restores_missing_agent_bubble_from_turn_report(tmp_path):
     source = tmp_path / "source"
     source.mkdir()
@@ -100,6 +141,9 @@ def test_detail_restores_missing_agent_bubble_from_turn_report(tmp_path):
     assert [item["role"] for item in messages] == ["user", "agent"]
     assert "本轮任务已处理完成" in messages[1]["content"]
     assert messages[1]["restored"] is True
+    assert messages[1]["process"].startswith("## 协作过程")
+    assert "PlannerAgent" in messages[1]["process"]
+    assert "EngineerAgent" in messages[1]["process"]
 
 
 def test_answer_context_contains_changed_file_content(tmp_path):
@@ -140,7 +184,7 @@ def test_answer_context_contains_changed_file_content(tmp_path):
 
     assert context["relevant_files"][0]["path"] == "main.py"
     assert "def solve" in context["relevant_files"][0]["content"]
-    assert "本轮生成了 main.py" in context["latest_turn_evidence"][0]["report_preview"]
+    assert context["latest_changed_file_snippets"][0]["path"] == "main.py"
 
 
 def test_answer_context_can_find_file_by_function_name(tmp_path):

@@ -9,3 +9,5 @@ sessions/
 .codex_tmp/
 memory/lessons.json
 agentic-cli-workspace/
+tmp/
+*.pdf

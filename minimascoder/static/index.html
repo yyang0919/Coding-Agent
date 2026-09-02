@@ -896,6 +896,126 @@
       background: #f6f8f7;
     }
 
+    .trace-toggle {
+      margin-top: 8px;
+      min-height: 26px;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: var(--accent);
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      font-weight: 800;
+      white-space: nowrap;
+    }
+
+    .trace-toggle .icon-sm {
+      transition: transform 0.16s ease;
+    }
+
+    .message-row.agent .trace-panel {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px dashed var(--line);
+    }
+
+    .trace-panel[hidden] {
+      display: none;
+    }
+
+    .trace-title {
+      color: var(--faint);
+      font-size: 12px;
+      font-weight: 800;
+      margin-bottom: 6px;
+    }
+
+    .trace-body {
+      border-radius: 7px;
+      background: #f7faf8;
+      padding: 8px 10px;
+      color: #2d3734;
+    }
+
+    .trace-body.markdown {
+      white-space: normal;
+      line-height: 1.58;
+    }
+
+    .trace-body.markdown p {
+      margin: 0 0 7px;
+    }
+
+    .trace-body.markdown h1,
+    .trace-body.markdown h2,
+    .trace-body.markdown h3 {
+      margin: 8px 0 6px;
+      line-height: 1.35;
+      color: var(--ink);
+      letter-spacing: 0;
+    }
+
+    .trace-body.markdown h1 {
+      font-size: 16px;
+    }
+
+    .trace-body.markdown h2 {
+      font-size: 14px;
+    }
+
+    .trace-body.markdown h3 {
+      font-size: 13px;
+    }
+
+    .trace-body.markdown ul,
+    .trace-body.markdown ol {
+      margin: 0 0 7px;
+      padding-left: 18px;
+    }
+
+    .trace-body.markdown li {
+      margin: 2px 0;
+    }
+
+    .trace-body.markdown code {
+      padding: 1px 5px;
+      border-radius: 5px;
+      background: #e8f0ed;
+      color: #26413c;
+      font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+      font-size: 12px;
+      overflow-wrap: anywhere;
+    }
+
+    .trace-body.markdown pre {
+      width: fit-content;
+      min-width: min(180px, 100%);
+      max-width: 100%;
+      box-sizing: border-box;
+      min-height: 0;
+      margin: 8px 0;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: #17211e;
+      color: #e8f2ee;
+      overflow-x: auto;
+      overflow-y: auto;
+      white-space: pre;
+    }
+
+    .trace-body.markdown pre code {
+      display: block;
+      width: max-content;
+      max-width: none;
+      padding: 0;
+      background: transparent;
+      color: inherit;
+      font-size: 12px;
+      line-height: 18px;
+    }
+
     .chat-composer {
       border-top: 1px solid var(--line);
       padding: 12px;
@@ -1427,7 +1547,7 @@
 
         const task = document.createElement("div");
         task.className = "run-task";
-        task.textContent = `${session.last_verification_status || "not_verified"} · ${session.summary || ""}`;
+        task.textContent = `${session.last_verification_status || "not_verified"} · 轮次 ${session.turn_count || 0} · ${session.summary || ""}`;
         item.append(top, task);
         box.appendChild(item);
       });
@@ -1593,6 +1713,41 @@
       } else {
         bubble.classList.add("markdown");
         bubble.innerHTML = renderMarkdown(item.content || "");
+        if (item.process) {
+          const toggle = document.createElement("button");
+          toggle.className = "trace-toggle";
+          toggle.type = "button";
+          const toggleIcon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+          toggleIcon.setAttribute("viewBox", "0 0 24 24");
+          toggleIcon.setAttribute("fill", "none");
+          toggleIcon.classList.add("icon-sm");
+          toggleIcon.innerHTML = '<path d="m9 6 6 6-6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>';
+          const toggleLabel = document.createElement("span");
+          toggleLabel.textContent = "查看协作过程";
+          toggle.append(toggleIcon, toggleLabel);
+
+          const panel = document.createElement("div");
+          panel.className = "trace-panel";
+          panel.hidden = true;
+          const title = document.createElement("div");
+          title.className = "trace-title";
+          title.textContent = "协作过程";
+          const body = document.createElement("div");
+          body.className = "trace-body markdown";
+          body.innerHTML = renderMarkdown(item.process);
+          panel.append(title, body);
+
+          toggle.onclick = () => {
+            panel.hidden = !panel.hidden;
+            const open = !panel.hidden;
+            toggleLabel.textContent = open ? "收起协作过程" : "查看协作过程";
+            toggleIcon.style.transform = open ? "rotate(90deg)" : "rotate(0deg)";
+          };
+
+          card.append(meta, bubble, toggle, panel);
+          row.append(avatar, card);
+          return row;
+        }
       }
       card.append(meta, bubble);
       row.append(avatar, card);

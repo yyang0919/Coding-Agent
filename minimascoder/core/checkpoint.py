@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from minimascoder.runtime.logger import now_text
-from minimascoder.state import AgentState, CommandResult, Event, Plan, Verification, WorkingMemory
+from minimascoder.core.state import AgentState, CommandResult, Event, Plan, Verification, WorkingMemory
 
 
 CHECKPOINT_DIR_NAME = "checkpoints"

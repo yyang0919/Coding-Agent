@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 from minimascoder.safety.command_guard import check_command
-from minimascoder.state import CommandResult
+from minimascoder.core.state import CommandResult
 
 
 OUTPUT_LIMIT = 8000

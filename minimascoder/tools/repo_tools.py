@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from minimascoder.safety.path_guard import safe_path
-from minimascoder.state import ToolResult
+from minimascoder.core.state import ToolResult
 
 
 IGNORED_DIRS = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", "node_modules", "runs"}

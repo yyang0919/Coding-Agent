@@ -3,9 +3,9 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
-from minimascoder.llm import LLMClient
-from minimascoder.prompts import INTENT_SYSTEM_PROMPT
-from minimascoder.protocol import parse_json_object
+from minimascoder.core.llm import LLMClient
+from minimascoder.core.prompts import INTENT_SYSTEM_PROMPT
+from minimascoder.core.protocol import parse_json_object
 
 
 VALID_INTENTS = {

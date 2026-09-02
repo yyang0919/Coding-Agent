@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from typing import Any, Callable
 
-from minimascoder.state import ToolResult
+from minimascoder.core.state import ToolResult
 from minimascoder.tools import file_tools, repo_tools
 
 

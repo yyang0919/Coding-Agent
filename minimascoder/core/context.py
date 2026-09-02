@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from minimascoder.runtime.sandbox import make_diff
-from minimascoder.state import AgentState
+from minimascoder.core.state import AgentState
 from minimascoder.tools.repo_tools import format_repo_map
 
 

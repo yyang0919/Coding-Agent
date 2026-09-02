@@ -23,6 +23,7 @@ class CommandCheck:
 SHELL_TOKENS = ["&&", "||", ";", "|", ">", "<", "`", "$(", "\n", "\r"]
 DANGEROUS_PROGRAMS = {"rm", "del", "erase", "format", "shutdown", "reboot", "mkfs", "diskpart"}
 DANGEROUS_WORDS = {"--force", "-rf", "/s", "/q"}
+FILE_WRITER_PROGRAMS = {"echo", "printf", "type", "copy", "xcopy", "powershell", "pwsh"}
 
 PYTHON_NAMES = {"python", "python3", "py"}
 TEST_PROGRAMS = {"pytest"}
@@ -76,6 +77,15 @@ def check_command(command: str, allow_medium: bool = False, allow_high: bool = F
             allow_high=allow_high,
         )
 
+    if program in FILE_WRITER_PROGRAMS:
+        return _decide(
+            args=args,
+            risk_level="high",
+            reason="命令可能绕过受控文件工具写入文件，请使用 write_file 或 apply_patch",
+            allow_medium=allow_medium,
+            allow_high=allow_high,
+        )
+
     if program in PYTHON_NAMES:
         return _check_python_command(args, allow_medium, allow_high)
     if program in TEST_PROGRAMS:
@@ -109,6 +119,15 @@ def _check_python_command(args: list[str], allow_medium: bool, allow_high: bool)
         return _decide(args, "medium", "交互式 Python 可能阻塞运行，需要用户确认", allow_medium, allow_high)
 
     if args[1] == "-c":
+        code = _strip_outer_quotes(args[2]) if len(args) > 2 else ""
+        if _python_inline_writes_file(code):
+            return _decide(
+                args,
+                "high",
+                "python -c 试图写入文件，请使用 write_file 或 apply_patch",
+                allow_medium,
+                allow_high,
+            )
         return _decide(args, "medium", "python -c 会动态执行代码，需要用户确认", allow_medium, allow_high)
 
     if args[1] == "-m":
@@ -158,10 +177,37 @@ def _decide(
 
 
 def _find_shell_token(command: str) -> str:
+    outside = _outside_quotes(command)
     for token in SHELL_TOKENS:
-        if token in command:
+        if token in outside:
             return token
     return ""
+
+
+def _outside_quotes(command: str) -> str:
+    result = []
+    quote = ""
+    escaped = False
+    for char in command:
+        if escaped:
+            escaped = False
+            if not quote:
+                result.append(" ")
+            continue
+        if char == "\\":
+            escaped = True
+            if not quote:
+                result.append(char)
+            continue
+        if quote:
+            if char == quote:
+                quote = ""
+            continue
+        if char in {"'", '"'}:
+            quote = char
+            continue
+        result.append(char)
+    return "".join(result)
 
 
 def _program_name(value: str) -> str:
@@ -195,3 +241,50 @@ def _has_unsafe_path(value: str) -> bool:
         return True
     parts = [part for part in normalized.split("/") if part]
     return ".." in parts
+
+
+def _strip_outer_quotes(value: str) -> str:
+    text = value.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in {"'", '"'}:
+        return text[1:-1]
+    return text
+
+
+def _python_inline_writes_file(code: str) -> bool:
+    lower = code.lower()
+    patterns = [
+        ".write_text(",
+        ".write_bytes(",
+        ".write(",
+        "open(",
+        "pathlib.path(",
+        "shutil.copy",
+        "shutil.move",
+        "os.remove(",
+        "os.unlink(",
+        "os.rename(",
+        "os.replace(",
+    ]
+    if not any(pattern in lower for pattern in patterns):
+        return False
+
+    write_indicators = [
+        ".write_text(",
+        ".write_bytes(",
+        ".write(",
+        ",'w'",
+        ', "w"',
+        ",'a'",
+        ', "a"',
+        "mode='w'",
+        'mode="w"',
+        "mode='a'",
+        'mode="a"',
+        "shutil.copy",
+        "shutil.move",
+        "os.remove(",
+        "os.unlink(",
+        "os.rename(",
+        "os.replace(",
+    ]
+    return any(item in lower for item in write_indicators)

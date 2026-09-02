@@ -173,3 +173,4 @@ def _network_error_hint(exc: Exception) -> str:
         "安全软件或旧的受限网页服务进程拦截。请确认网页服务是从你自己的 PowerShell "
         "重新启动的，并允许该 Python 访问网络"
     )
+

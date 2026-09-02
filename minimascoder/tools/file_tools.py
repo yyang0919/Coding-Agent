@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from minimascoder.safety.path_guard import safe_path
-from minimascoder.state import ToolResult
+from minimascoder.core.state import ToolResult
 from minimascoder.tools.shell_tools import run_command
 
 

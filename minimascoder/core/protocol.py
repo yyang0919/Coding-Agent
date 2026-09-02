@@ -72,3 +72,4 @@ def parse_action(text: str) -> Action:
         return Action(type=action_type, message=str(data.get("message", "")))
 
     raise ProtocolError(f"未知动作类型：{action_type}")
+

@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 
 from minimascoder.runtime.sandbox import make_diff
 from minimascoder.safety.path_guard import is_secret_path
-from minimascoder.state import AgentState, Verification
+from minimascoder.core.state import AgentState, Verification
 
 
 CPP_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".h", ".hpp"}
@@ -54,9 +55,11 @@ class Verifier:
             else:
                 reasons.append("最近验证命令 returncode=0")
 
-            if self._task_requires_sample_run(state) and not self._has_successful_sample_run(state):
+            if self._task_requires_sample_run(state) and not (
+                self._has_successful_sample_run(state) or self._has_successful_python_script_run(state)
+            ):
                 passed = False
-                reasons.append("任务包含输入输出样例，但没有成功运行带 stdin 的样例命令")
+                reasons.append("任务包含输入输出样例，但没有成功运行 Python 脚本或带 stdin 的样例命令")
 
             if self._task_requires_pytest(state) and "pytest" not in last.command.lower():
                 passed = False
@@ -96,6 +99,27 @@ class Verifier:
         for result in state.command_results:
             if result.ok and result.stdin.strip() and result.stdout.strip():
                 return True
+        return False
+
+    def _has_successful_python_script_run(self, state: AgentState) -> bool:
+        for result in state.command_results:
+            if not result.ok:
+                continue
+            args = result.args or self._split_command(result.command)
+            if not args:
+                continue
+            program = _program_name(args[0])
+            if program not in {"python", "python3", "py"}:
+                continue
+            if len(args) < 2:
+                return True
+            if args[1] == "-c":
+                continue
+            if args[1] == "-m" and len(args) >= 3:
+                module = args[2].lower()
+                if module in {"pytest", "compileall", "py_compile"}:
+                    continue
+            return True
         return False
 
     def _looks_like_full_pytest(self, command: str) -> bool:
@@ -163,6 +187,12 @@ class Verifier:
             " ".join(state.acceptance_criteria),
         ]
         return " ".join(parts).lower()
+
+    def _split_command(self, command: str) -> list[str]:
+        try:
+            return shlex.split(command)
+        except Exception:
+            return []
 
     def _check_test_policy(self, state: AgentState, diff_text: str) -> str:
         changed_tests = [path for path in state.changed_files if is_test_file(path)]

@@ -1,9 +1,9 @@
 from pathlib import Path
 
 from minimascoder.runtime.sandbox import create_sandbox, make_diff
-from minimascoder.state import AgentState, CommandResult, Plan
+from minimascoder.core.state import AgentState, CommandResult, Plan
 from minimascoder.tools.repo_tools import build_repo_map
-from minimascoder.verifier import Verifier
+from minimascoder.core.verifier import Verifier
 
 
 def test_repo_map_extracts_symbols(tmp_path):
@@ -76,6 +76,28 @@ def test_python_algorithm_task_rejects_only_py_compile(tmp_path):
 
     assert not verification.passed
     assert any("stdin" in reason for reason in verification.reasons)
+
+
+def test_python_script_task_accepts_script_run_without_stdin(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    run_dir = tmp_path / "run"
+    workdir = create_sandbox(source, run_dir)
+    (workdir / "graph.py").write_text("print('ok')\n", encoding="utf-8")
+
+    state = AgentState(
+        task="请为 graph.py 实现 BFS 岛屿问题的 Python 脚本版本",
+        source_repo=str(source),
+        run_dir=str(run_dir),
+        workdir=str(workdir),
+    )
+    state.changed_files = ["graph.py"]
+    state.plan = Plan(verification_command="python graph.py", acceptance_criteria=["graph.py 可直接运行"])
+    state.command_results = [CommandResult(command="python graph.py", returncode=0, stdout="ok\n")]
+
+    verification = Verifier().verify(state)
+
+    assert verification.passed
 
 
 def test_cpp_file_is_text_in_diff(tmp_path):

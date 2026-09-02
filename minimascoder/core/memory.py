@@ -25,3 +25,4 @@ def save_lesson(lesson: dict, path: str | Path = "memory/lessons.json") -> None:
     lessons = load_lessons(file_path)
     lessons.append(lesson)
     file_path.write_text(json.dumps(lessons[-50:], ensure_ascii=False, indent=2), encoding="utf-8")
+

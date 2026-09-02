@@ -4,9 +4,9 @@ import json
 from dataclasses import asdict
 from pathlib import Path
 
-from minimascoder.memory import save_lesson
+from minimascoder.core.memory import save_lesson
 from minimascoder.runtime.sandbox import make_diff
-from minimascoder.state import AgentState
+from minimascoder.core.state import AgentState
 
 
 class Reporter:

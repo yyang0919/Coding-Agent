@@ -14,9 +14,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from minimascoder.llm import LLMClient
-from minimascoder.orchestrator import Orchestrator
-from minimascoder.session import SessionManager
+from minimascoder.core.llm import LLMClient
+from minimascoder.workflow.orchestrator import Orchestrator
+from minimascoder.workflow.session_manager import SessionManager
 
 
 ROOT = Path.cwd().resolve()

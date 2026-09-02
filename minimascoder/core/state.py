@@ -201,3 +201,4 @@ class AgentState:
     def to_dict(self) -> dict[str, Any]:
         """转换成普通字典，便于保存 JSON。"""
         return asdict(self)
+

@@ -1,4 +1,4 @@
-from minimascoder.cli import main
+from minimascoder.app.cli import main
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-from minimascoder.state import AgentState
+from minimascoder.core.state import AgentState
 from minimascoder.tools.registry import ToolRegistry
 
 

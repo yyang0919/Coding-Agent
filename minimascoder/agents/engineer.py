@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from minimascoder.llm import LLMClient
-from minimascoder.prompts import ENGINEER_SYSTEM_PROMPT
-from minimascoder.protocol import Action, parse_action
+from minimascoder.core.llm import LLMClient
+from minimascoder.core.prompts import ENGINEER_SYSTEM_PROMPT
+from minimascoder.core.protocol import Action, parse_action
 
 
 class EngineerAgent:

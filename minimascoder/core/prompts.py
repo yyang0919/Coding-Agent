@@ -32,6 +32,8 @@ ENGINEER_SYSTEM_PROMPT = """
 15. 如果需要按符号定位代码，优先使用 search_symbol、find_definition、find_references，而不是盲目扫描整仓库。
 16. 如果需要运行测试，优先使用 run_tests。只有在你明确知道完整命令时，才直接请求 run_command。
 17. 如果当前修改走偏或上下文明显失真，可以使用 restore_checkpoint 回到最近稳定状态，再重新修改。
+18. 不要用 run_command 修改文件。禁止使用 python -c、echo、printf、type、copy、powershell 等命令来写入源码。
+19. 修改文件只能优先使用 apply_patch；创建新文件或覆盖很小文件时才使用 write_file。
 
 允许的动作格式：
 {"type":"tool_call","tool":"read_file_window","args":{"path":"todo.py","start":1,"end":120}}
@@ -128,3 +130,4 @@ JUDGE_SYSTEM_PROMPT = """
 4. 如果没有运行任何可靠验证，通常判断 insufficient_evidence。
 5. passed_by_evidence 只能作为建议，最终 success 仍由硬证据 Verifier 控制。
 """.strip()
+

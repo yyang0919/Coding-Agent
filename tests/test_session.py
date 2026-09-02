@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 
 from minimascoder.agents.intent import IntentDecision, fallback_intent
-from minimascoder.session import SessionManager
+from minimascoder.workflow.session_manager import SessionManager
 
 
 def test_create_session_has_independent_workdir(tmp_path):

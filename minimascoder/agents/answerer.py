@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import json
 
-from minimascoder.llm import LLMClient
-from minimascoder.prompts import ANSWER_SYSTEM_PROMPT, CODING_SUMMARY_SYSTEM_PROMPT
+from minimascoder.core.llm import LLMClient
+from minimascoder.core.prompts import ANSWER_SYSTEM_PROMPT, CODING_SUMMARY_SYSTEM_PROMPT
 
 
 class AnswerAgent:

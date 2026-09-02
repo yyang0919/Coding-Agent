@@ -10,14 +10,14 @@ from typing import Any
 
 from minimascoder.agents.answerer import AnswerAgent
 from minimascoder.agents.intent import IntentAgent, IntentDecision, fallback_intent
-from minimascoder.llm import LLMClient
-from minimascoder.orchestrator import Orchestrator
+from minimascoder.core.llm import LLMClient
+from minimascoder.workflow.orchestrator import Orchestrator
 from minimascoder.runtime.logger import RunLogger, now_text
 from minimascoder.runtime.sandbox import _ignore_names, create_sandbox, make_diff
-from minimascoder.state import AgentState, CommandResult, Plan
+from minimascoder.core.state import AgentState, CommandResult, Plan
 from minimascoder.tools.repo_tools import inspect_project
 from minimascoder.tools.shell_tools import run_command
-from minimascoder.verifier import Verifier
+from minimascoder.core.verifier import Verifier
 
 
 APPLY_SKIP_SUFFIXES = {".exe", ".out", ".o", ".obj", ".pyc", ".pyo", ".log"}

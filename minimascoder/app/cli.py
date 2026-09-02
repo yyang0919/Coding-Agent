@@ -9,12 +9,12 @@ import sys
 from pathlib import Path
 import urllib.request
 
-from minimascoder.llm import LLMClient, LLMError
-from minimascoder.orchestrator import Orchestrator
-from minimascoder.session import SessionManager
-from minimascoder.context import ContextManager
-from minimascoder.prompts import PLANNER_SYSTEM_PROMPT
-from minimascoder.state import AgentState
+from minimascoder.core.llm import LLMClient, LLMError
+from minimascoder.core.context import ContextManager
+from minimascoder.core.prompts import PLANNER_SYSTEM_PROMPT
+from minimascoder.core.state import AgentState
+from minimascoder.workflow.orchestrator import Orchestrator
+from minimascoder.workflow.session_manager import SessionManager
 from minimascoder.tools.repo_tools import inspect_project
 
 
@@ -107,7 +107,7 @@ def main() -> None:
     elif args.command == "llm-task-smoke":
         llm_task_smoke(args.repo, args.task)
     elif args.command == "web":
-        from minimascoder.web_server import serve
+        from minimascoder.app.web_server import serve
 
         serve(host=args.host, port=args.port, open_browser=args.open)
     else:
@@ -286,15 +286,15 @@ def doctor() -> None:
 def version() -> None:
     """显示当前命令实际加载的代码位置，排查旧进程/旧代码问题。"""
     import minimascoder
-    import minimascoder.llm
-    import minimascoder.orchestrator
-    import minimascoder.web_server
+    import minimascoder.app.web_server
+    import minimascoder.core.llm
+    import minimascoder.workflow.orchestrator
 
     files = [
         Path(minimascoder.__file__).resolve(),
-        Path(minimascoder.llm.__file__).resolve(),
-        Path(minimascoder.orchestrator.__file__).resolve(),
-        Path(minimascoder.web_server.__file__).resolve(),
+        Path(minimascoder.core.llm.__file__).resolve(),
+        Path(minimascoder.workflow.orchestrator.__file__).resolve(),
+        Path(minimascoder.app.web_server.__file__).resolve(),
     ]
 
     print("PID=" + str(os.getpid()))

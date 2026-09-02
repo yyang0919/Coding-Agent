@@ -4,22 +4,22 @@ from dataclasses import asdict
 from pathlib import Path
 import shutil
 
-from minimascoder.checkpoint import save_run_checkpoint
+from minimascoder.core.checkpoint import save_run_checkpoint
 from minimascoder.agents.engineer import EngineerAgent
 from minimascoder.agents.judge import JudgeAgent
 from minimascoder.agents.planner import PlannerAgent
-from minimascoder.context import ContextManager
-from minimascoder.llm import LLMClient
-from minimascoder.memory import load_lessons
-from minimascoder.protocol import Action, ProtocolError
+from minimascoder.core.context import ContextManager
+from minimascoder.core.llm import LLMClient
+from minimascoder.core.memory import load_lessons
+from minimascoder.core.protocol import Action, ProtocolError
 from minimascoder.runtime.logger import RunLogger
 from minimascoder.runtime.reporter import Reporter
 from minimascoder.runtime.sandbox import create_sandbox, make_run_dir
-from minimascoder.state import AgentState, Plan, ToolResult, Verification
+from minimascoder.core.state import AgentState, Plan, ToolResult, Verification
 from minimascoder.tools.registry import WRITE_TOOLS, ToolRegistry
 from minimascoder.tools.repo_tools import inspect_project
 from minimascoder.tools.shell_tools import run_command
-from minimascoder.verifier import Verifier
+from minimascoder.core.verifier import Verifier
 
 
 class Orchestrator:

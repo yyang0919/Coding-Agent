@@ -20,6 +20,22 @@ def test_command_guard_blocks_shell_pipe():
         split_command("python -m pytest -q | cat")
 
 
+def test_command_guard_blocks_python_inline_file_write():
+    command = 'python -c "import sys, pathlib; pathlib.Path(\'graph.py\').write_text(sys.stdin.read(), encoding=\'utf-8\')"'
+
+    with pytest.raises(CommandSafetyError, match="write_file 或 apply_patch"):
+        check_command(command, allow_medium=True)
+
+
+def test_command_guard_allows_python_inline_read_after_confirmation():
+    command = 'python -c "print(1); print(2)"'
+
+    check = check_command(command, allow_medium=True)
+
+    assert check.risk_level == "medium"
+    assert check.approval_required
+
+
 def test_command_guard_allows_cpp_compile():
     args = split_command("g++ -std=c++17 -O2 -pipe -o main main.cpp")
     assert args[0] == "g++"
